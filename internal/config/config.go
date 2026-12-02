@@ -798,6 +798,18 @@ func SpyPixelCachePath() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("neomd_%d_spy_pixels", os.Getuid()))
 }
 
+// AttachLastDirPath returns the path of the file remembering the folder of
+// the last picked attachment, so the next file picker opens there. The
+// <leader>a nvim helper (dotfiles) reads/writes the same file.
+func AttachLastDirPath() string {
+	if dir, err := os.UserCacheDir(); err == nil {
+		p := filepath.Join(dir, cacheDirName)
+		_ = os.MkdirAll(p, 0o700)
+		return filepath.Join(p, "attach_lastdir")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("neomd_%d_attach_lastdir", os.Getuid()))
+}
+
 // ContactsCachePath returns the path for the harvested address→name cache
 // used to match name searches and decorate outgoing To/Cc headers.
 func ContactsCachePath() string {
