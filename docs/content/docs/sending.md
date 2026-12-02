@@ -171,6 +171,10 @@ Attachments are tightly integrated with both the pre-send screen and neovim.
 
 **From within neovim** — press `<leader>a` in any `neomd-*.md` buffer to open yazi in a floating terminal. Selected files are inserted at the cursor as visible `[attach] /path/to/file` lines.
 
+**Multiple files** — in yazi, press `<Space>` to mark each file you want, then `<Enter>` to attach all of them at once (works in both pickers).
+
+**Last folder** — both pickers open yazi in the folder you last attached from, stored in `~/.cache/neomd/attach_lastdir`. If that folder is gone, yazi opens in the current directory. For `<leader>a`, this needs the current `custom.lua`. Older copies still work but open in the current directory.
+
 
 {{< callout type="info" >}}
 **Requires** [custom.lua](https://github.com/sspaeti/dotfiles/blob/master/nvim/.config/nvim/lua/sspaeti/custom.lua) added to your neovim config, and [yazi](https://github.com/sxyazi/yazi) installed.

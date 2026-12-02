@@ -216,6 +216,11 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   `[attach] /path` (inline form), never HTML comments (treesitter hides them in nvim).
   Only regular files are accepted (`filterValidAttachments`); skipped paths are surfaced
   in the status bar. Test: `TestFilterValidAttachments`.
+- **Attachment picker reopens in the last folder** — after a pick, the folder of the
+  last valid file goes to `config.AttachLastDirPath()` (`~/.cache/neomd/attach_lastdir`,
+  shared with the dotfiles `<leader>a` helper); the next yazi launch gets it as its
+  start directory. Only for `yazi` (not a custom `$NEOMD_FILE_PICKER`); a missing folder
+  falls back to the default. Test: `TestAttachLastDir_RoundTrip`.
 - **BCC privacy** — Bcc is excluded from message headers but included in SMTP `RCPT TO`;
   comma-separated recipients are split into individual RCPT commands; `auto_bcc` is
   deduped and visible (never silent). Test: `TestCollectRcptTo`.

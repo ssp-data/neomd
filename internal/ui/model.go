@@ -3922,6 +3922,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case attachPickDoneMsg:
 		validPicked, skippedPicked := filterValidAttachments(msg.paths)
 		m.attachments = append(m.attachments, validPicked...)
+		if len(validPicked) > 0 {
+			writeAttachLastDir(config.AttachLastDirPath(), validPicked[len(validPicked)-1])
+		}
 		switch {
 		case len(skippedPicked) > 0:
 			m.status = fmt.Sprintf("⚠ Skipped %d invalid path(s): %s", len(skippedPicked), strings.Join(skippedPicked, ", "))
@@ -6750,7 +6753,15 @@ func (m Model) launchAttachPickerCmd() (tea.Model, tea.Cmd) {
 	chooserPath := chooserFile.Name()
 	chooserFile.Close()
 
-	cmd := exec.Command(picker, "--chooser-file", chooserPath)
+	args := []string{"--chooser-file", chooserPath}
+	// Start yazi in the folder of the last picked attachment. Only for yazi:
+	// a custom $NEOMD_FILE_PICKER may not accept a positional directory.
+	if filepath.Base(picker) == "yazi" {
+		if dir := readAttachLastDir(config.AttachLastDirPath()); dir != "" {
+			args = append(args, dir)
+		}
+	}
+	cmd := exec.Command(picker, args...)
 	return m, tea.ExecProcess(cmd, func(execErr error) tea.Msg {
 		defer os.Remove(chooserPath)
 		if execErr != nil {
@@ -7247,6 +7258,29 @@ func filterValidAttachments(paths []string) (valid, skipped []string) {
 		valid = append(valid, p)
 	}
 	return
+}
+
+// readAttachLastDir returns the remembered attachment folder stored in
+// stateFile, or "" if it is missing or no longer an existing directory.
+func readAttachLastDir(stateFile string) string {
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		return ""
+	}
+	dir := strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0])
+	if dir == "" {
+		return ""
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		return ""
+	}
+	return dir
+}
+
+// writeAttachLastDir remembers the folder of pickedFile in stateFile.
+// Best-effort: a failed write only means the next picker opens elsewhere.
+func writeAttachLastDir(stateFile, pickedFile string) {
+	_ = os.WriteFile(stateFile, []byte(filepath.Dir(pickedFile)+"\n"), 0o600)
 }
 
 // extractInlineAttachments scans body for [attach] /path lines and removes
