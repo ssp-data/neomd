@@ -1,12 +1,16 @@
 ## What has changed?
 
-neomd 0.10.6 is a small release with one change: the HTML signature now goes where you put `[sig]` or `[html-signature]` in the message. In a top-posted reply it appears right under your text instead of at the very bottom, below the quoted history.
+neomd 0.10.7 is a small release with one change: the attachment picker now remembers where you last attached a file. When you add several screenshots or documents to mails in a row, yazi opens in that folder instead of neomd's working directory, so you no longer navigate back to it each time.
 
 **Highlights**
 
-- **The HTML signature is placed at the marker** — the first `[sig]` or `[html-signature]` line in the body is replaced by the signature at that position. Previously the marker only switched the signature on, and it was always appended at the end of the message. Sending, send-later and the `O` browser preview all place it the same way. (idea from [#27](https://github.com/ssp-data/neomd/pull/27) by @Brams-s, reimplemented as a smaller change)
-- **Existing behavior is kept where the marker is at the end** — new messages already have the marker at the bottom, so they look as before. Bodies without a marker, out-of-office replies, drafts and Listmonk newsletters are unaffected. A marker inside a fenced code block is not used, and the signature then goes at the end as before. The plain-text part of the mail is unchanged.
+- **The attachment picker opens in the last-used folder** — after you attach a file with `a` on the pre-send screen or `<leader>a` in nvim, its folder is remembered in `~/.cache/neomd/attach_lastdir`, and the next picker starts there. If that folder no longer exists, yazi opens where it did before.
+- **Both pickers share the same folder** — the pre-send `a` picker and the nvim `<leader>a` helper read and write the same file, so a pick in one is picked up by the other.
+- **Several attachments in one go** — this already worked and is now spelled out in the nvim picker title: mark files with `<Space>` in yazi and press `<Enter>` to attach all of them at once.
+- **Only for yazi** — the remembered folder is used only when the picker is yazi. A custom `$NEOMD_FILE_PICKER` is started as before, since it may not accept a start directory.
 
 **Fixes**
 
-- In top-posted replies, the HTML signature ended up below the entire quoted thread, where Gmail and Outlook fold it behind "…" or it reads as part of the other person's mail. It now sits where the marker is, directly under your reply.
+- The attachment picker always started in neomd's working directory (for example a repository root), so every attachment meant navigating to the same folder again. It now starts in the folder of the last attached file.
+
+See the Sending docs page for details on attachments and the file picker.
