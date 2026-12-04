@@ -2223,12 +2223,17 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 		}
 		snapshot := sc.Snapshot()
 		seenSenders := make(map[string]bool)
+		// touched lists the senders whose list entries this batch changes, so
+		// a rollback reverts only those and leaves entries other instances
+		// wrote meanwhile alone.
+		var touched []string
 		for _, o := range expandedOps {
 			sender := normalizedSender(o.from)
 			if seenSenders[sender] {
 				continue
 			}
 			seenSenders[sender] = true
+			touched = append(touched, o.from)
 			var err error
 			switch action {
 			case "I":
@@ -2243,7 +2248,7 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 				err = sc.MarkSpam(o.from)
 			}
 			if err != nil {
-				_ = sc.Restore(snapshot)
+				_ = sc.Restore(snapshot, touched...)
 				return batchDoneMsg{err: err}
 			}
 		}
@@ -2259,7 +2264,7 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 							rollbackErrs = append(rollbackErrs, fmt.Sprintf("%s:%d→%s (%v)", u.toFolder, u.uid, u.fromFolder, undoErr))
 						}
 					}
-					if restoreErr := sc.Restore(snapshot); restoreErr != nil {
+					if restoreErr := sc.Restore(snapshot, touched...); restoreErr != nil {
 						rollbackErrs = append(rollbackErrs, "screener restore: "+restoreErr.Error())
 					}
 					if len(rollbackErrs) > 0 {
@@ -3546,7 +3551,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Screen-all: fetched %d/%d emails…", fetched, msg.total)
 			return m, tea.Batch(m.spinner.Tick, m.deepScreenClassifyCmd(msg.emails, msg.remaining, msg.total))
 		}
-		// All batches done — classify in-memory (O(1) map lookups).
+		// All batches done — classify in-memory (O(1) map lookups), after
+		// picking up list changes made by other instances since startup.
+		_, _ = m.screener.Refresh()
 		inboxFolder := m.cfg.Folders.Inbox
 		var moves []autoScreenMove
 		for i := range msg.emails {
