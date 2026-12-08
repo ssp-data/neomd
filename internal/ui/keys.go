@@ -52,6 +52,7 @@ var HelpSections = []HelpSection{
 		{"B", "move to Work/business (no screener update, if configured)"},
 		{"S", "dry-run screen inbox (loaded emails), then y/n"},
 		{"za", "ToScreen: collapse/expand the recipient group under the cursor (grouped by To address)"},
+		{"enter / l  (on group header)", "ToScreen: collapse/expand that recipient group"},
 	}},
 	{"Move  (marked or cursor, no screener update)", [][2]string{
 		{"x", "delete → Trash"},

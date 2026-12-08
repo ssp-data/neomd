@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/sspaeti/neomd/internal/config"
 	"reflect"
 	"testing"
@@ -314,5 +315,21 @@ func TestZaCollapseDropsMarksOfFoldedGroup(t *testing.T) {
 	}
 	if !m.markedUIDs[2] {
 		t.Fatal("mark in another group was dropped")
+	}
+}
+
+func TestEnterOnGroupHeaderToggles(t *testing.T) {
+	m := groupedTestModel("ToScreen")
+	m.applyFilter()
+	m.inbox.Select(0) // inquiries header
+	res, _ := m.updateInbox(tea.KeyMsg{Type: tea.KeyEnter})
+	m = res.(Model)
+	if !m.collapsedGroups["inquiries@example.com"] {
+		t.Fatal("enter on a group header did not collapse it")
+	}
+	res, _ = m.updateInbox(tea.KeyMsg{Type: tea.KeyEnter})
+	m = res.(Model)
+	if m.collapsedGroups["inquiries@example.com"] {
+		t.Fatal("second enter on the header did not expand it")
 	}
 }

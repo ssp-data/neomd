@@ -4628,6 +4628,9 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, m.fetchFolderCmd(m.activeFolder()))
 
 	case "enter", "l":
+		if _, ok := m.inbox.SelectedItem().(groupHeaderItem); ok {
+			return m, m.toggleSelectedGroup() // ToScreen group header: fold/unfold like za
+		}
 		if it, ok := selectedItem(m.inbox); ok && it.merge != nil {
 			m.loading = true
 			return m, tea.Batch(m.spinner.Tick, m.fetchMergeCmd(it.merge.title, m.merges.IDs(it.merge.title), it.merge.members))

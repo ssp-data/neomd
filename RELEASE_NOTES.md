@@ -6,7 +6,7 @@ neomd 0.11.0 groups the ToScreen folder by the address a mail was sent to. If yo
 
 - **ToScreen grouped by recipient** — each address gets its own section, `▾ inquiries@example.com (3)`. A mail joins the group of the first of your own addresses in `To`/`Cc` (account `from`, `alternative_emails`, `[[senders]]`); addresses only set up as a forward at your provider get their own group, and mail without a recipient lands in `other`.
 - **Order follows your config** — groups appear in the order your accounts and addresses are configured, then all other addresses alphabetically, `other` last. Put the groups that matter most on top with `[screener.groups] order = ["inquiries@example.com", "*@example.org"]`.
-- **Collapse with `za`** — like folds in vim, `za` on a group header or any mail in it folds or unfolds that group. Groups always start expanded and stay as you left them until you restart neomd.
+- **Collapse with `za` or `enter`** — like folds in vim, `za` on a group header or any mail in it folds or unfolds that group; `enter` on a header does the same. Groups always start expanded and stay as you left them until you restart neomd.
 - **Breaking: unread-only is now `Z`** — `z` became the fold prefix for `za`. `esc`/`h` still clears the unread-only view.
 
 **Fixes**
