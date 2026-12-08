@@ -50,3 +50,16 @@ func TestMatchesAddrPattern(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenerGroupsEnabledDefault(t *testing.T) {
+	var cfg Config
+	if !cfg.Screener.Groups.IsEnabled() {
+		t.Fatal("grouping must be on when [screener.groups] enabled is unset")
+	}
+	if _, err := toml.Decode("[screener.groups]\nenabled = false\n", &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Screener.Groups.IsEnabled() {
+		t.Fatal("enabled = false did not turn grouping off")
+	}
+}

@@ -4960,7 +4960,7 @@ func (m *Model) applyFilter() tea.Cmd {
 // group's header.
 func (m *Model) toggleSelectedGroup() tea.Cmd {
 	if !m.groupedView() {
-		m.status = "za: groups only in ToScreen"
+		m.status = "za: groups only in ToScreen ([screener.groups] enabled)"
 		return nil
 	}
 	var key string
@@ -5002,7 +5002,7 @@ func (m *Model) toggleSelectedGroup() tea.Cmd {
 // groupedView reports whether the list shows ToScreen grouped by recipient:
 // only the ToScreen folder tab itself, never off-tabs or IMAP search results.
 func (m Model) groupedView() bool {
-	return m.cfg != nil && len(m.folders) > 0 && m.offTabFolder == "" && !m.imapSearchResults &&
+	return m.cfg != nil && m.cfg.Screener.Groups.IsEnabled() && len(m.folders) > 0 && m.offTabFolder == "" && !m.imapSearchResults &&
 		m.activeFolder() == m.cfg.Folders.ToScreen
 }
 

@@ -333,3 +333,13 @@ func TestEnterOnGroupHeaderToggles(t *testing.T) {
 		t.Fatal("second enter on the header did not expand it")
 	}
 }
+
+func TestGroupingDisabledShowsFlatToScreen(t *testing.T) {
+	m := groupedTestModel("ToScreen")
+	off := false
+	m.cfg.Screener.Groups.Enabled = &off
+	m.applyFilter()
+	if got := headerKeys(m); len(got) != 0 {
+		t.Fatalf("grouping disabled but headers %v", got)
+	}
+}

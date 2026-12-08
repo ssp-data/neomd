@@ -96,6 +96,12 @@ If many addresses forward into one inbox (main, inquiries, old addresses, provid
 
 - **Collapse:** `za` on a group header or any email in it folds/unfolds that group; `enter` (or `l`) on a header does the same. Groups always start expanded; a fold lasts until you unfold it or restart neomd. Folding clears the marks of the emails it hides, so a batch action never touches mail you can't see.
 - Inside each group the usual sort and threading apply. Screening (`I`/`O`/`F`/`P`) works as before; on a header row these keys do nothing.
+- **Turn it off:** grouping is on by default. For the flat ToScreen list:
+
+  ```toml
+  [screener.groups]
+  enabled = false
+  ```
 
 ### Whole-domain shortcuts: `Di` / `Do`
 

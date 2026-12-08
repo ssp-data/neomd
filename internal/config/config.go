@@ -187,7 +187,13 @@ type ScreenerConfig struct {
 // order. Unlisted groups follow in config order (see MyAddressPatterns),
 // then alphabetically, with "other" last.
 type ScreenerGroupsConfig struct {
-	Order []string `toml:"order"`
+	Enabled *bool    `toml:"enabled"` // default true; false = flat ToScreen list
+	Order   []string `toml:"order"`
+}
+
+// IsEnabled reports whether ToScreen is grouped by recipient (default true).
+func (g ScreenerGroupsConfig) IsEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
 }
 
 // Theme overrides individual colour slots used by the UI. Any field left

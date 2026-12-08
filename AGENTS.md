@@ -426,7 +426,8 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   `setGroupedEmails` in `inbox.go`, `groupedView`/`toggleSelectedGroup` in `model.go`) —
   only on the ToScreen tab itself (never off-tabs/search). Group = first own address in
   To/Cc (`config.MyAddressPatterns`), else first To, else `other`. Order:
-  `[screener.groups] order` → config order → A–Z → `other` last. Groups never
+  `[screener.groups] order` → config order → A–Z → `other` last; `enabled = false` (default
+  true, `IsEnabled`) restores the flat list. Groups never
   auto-collapse; `za` (or `enter`/`l` on a header) folds, session-only. Header rows are `groupHeaderItem`, not
   `emailItem`, so no email action can ever hit them; after screening, the cursor skips
   headers (`nearestEmailRow`, `survivingEmailNear`); the cursor never rests on a header after a
