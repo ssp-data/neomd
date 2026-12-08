@@ -422,6 +422,19 @@ that conversation; "the test was too strict" is not a decision an agent makes al
 
 ## Inbox Display
 
+- **ToScreen is grouped by recipient address** (`internal/ui/recipient_groups.go`,
+  `setGroupedEmails` in `inbox.go`, `groupedView`/`toggleSelectedGroup` in `model.go`) —
+  only on the ToScreen tab itself (never off-tabs/search). Group = first own address in
+  To/Cc (`config.MyAddressPatterns`), else first To, else `other`. Order:
+  `[screener.groups] order` → config order → A–Z → `other` last. Groups never
+  auto-collapse; `za` folds, session-only. Header rows are `groupHeaderItem`, not
+  `emailItem`, so no email action can ever hit them; after screening, the cursor skips
+  headers (`nearestEmailRow`). Tests: `TestRecipientGroupKey`, `TestGroupEmailsOrder`,
+  `TestSetGroupedEmailsItems`, `TestGroupedHeaderSelectionIsNotAnEmail`,
+  `TestApplyFilterGroupsOnlyInToScreen`, `TestRemoveFromListSkipsGroupHeaders`,
+  `TestZaTogglesGroupFromEmailRow`, `TestZaOutsideToScreenIsNoop`,
+  `TestShiftZTogglesUnreadOnly`, `TestMyAddressPatternsOrder`.
+
 - **Rows never overflow the terminal width** — complex scripts (Bengali/Arabic/Thai/emoji)
   collapse to `·` for display only; CJK passes through (East Asian Wide is deterministic);
   the original subject is never mutated (reply/forward/thread logic uses the real RFC
@@ -876,4 +889,6 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   markdown tables.
 - **Avoid modifier keys for new bindings** — user's tmux prefix is `C-t`; `ctrl+a`/`ctrl+e`
   collide with textinput line-start/end. Prefer plain letters, especially on pre-send.
+- **`z` is a fold chord prefix in the inbox (vim `za`), unread-only is `Z`** — do not bind
+  plain `z` again. Tests: `TestShiftZTogglesUnreadOnly`, `TestZaTogglesGroupFromEmailRow`.
 - **README.md syncs to the docs site** (`scripts/sync-readme-to-docs.sh` via `make docs`).

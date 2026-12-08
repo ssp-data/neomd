@@ -71,6 +71,32 @@ Press `S` (or run `:screen`) to dry-run the screener against the emails currentl
 
 For individual senders, use `I` / `O` / `F` / `P` from any folder or the ToScreen queue.
 
+### ToScreen is grouped by recipient address
+
+If many addresses forward into one inbox (main, inquiries, old addresses, provider-only forwards), the ToScreen folder groups its mail by the address it was sent to, so you see at a glance who wrote to which address:
+
+```
+▾ inquiries@example.com (3)
+    Acme Corp        Partnership request     Dec 07
+    …
+▾ simon@example.com (5)
+    …
+▸ old@hotmail.com (2)          ← collapsed with za
+▾ other (1)
+```
+
+- **Which group:** the first of your own addresses found in `To`/`Cc` (each account's `from`, its `alternative_emails`, `[[senders]]`, root `alternative_emails` — `*@domain` included). If none matches, the first `To` address gets its own group (e.g. a forward only set up at your provider). Mail without any recipient lands in `other`.
+- **Order (default):** your addresses in config order — first account's `from`, then its `alternative_emails`, then the next account, then `[[senders]]`, then root `alternative_emails` — followed by all other addresses alphabetically, and `other` last.
+- **Order (override):** list the most important groups first; everything not listed follows in the default order:
+
+  ```toml
+  [screener.groups]
+  order = ["inquiries@example.com", "simon@example.com", "*@example.org"]
+  ```
+
+- **Collapse:** `za` on a group header or any email in it folds/unfolds that group. Groups always start expanded; a fold lasts until you unfold it or restart neomd.
+- Inside each group the usual sort and threading apply. Screening (`I`/`O`/`F`/`P`) works as before; on a header row these keys do nothing.
+
 ### Whole-domain shortcuts: `Di` / `Do`
 
 When you want to approve or block **every** future address at a domain in one go, press the `D` chord:
