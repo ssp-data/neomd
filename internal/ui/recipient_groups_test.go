@@ -7,6 +7,7 @@ import (
 	"github.com/sspaeti/neomd/internal/config"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/sspaeti/neomd/internal/imap"
 )
@@ -257,5 +258,61 @@ func TestShiftZTogglesUnreadOnly(t *testing.T) {
 	m = pressKeys(t, m, "z")
 	if m.showUnreadOnly || m.pendingKey != "z" {
 		t.Fatalf("plain z: showUnreadOnly=%v pendingKey=%q, want false/\"z\"", m.showUnreadOnly, m.pendingKey)
+	}
+}
+
+// Opening ToScreen must put the cursor on the first email, not the header —
+// otherwise the first I/O/F/P silently does nothing.
+func TestGroupedViewCursorStartsOnEmail(t *testing.T) {
+	m := groupedTestModel("ToScreen")
+	m.inbox.Select(0)
+	m.applyFilter()
+	if e := selectedEmail(m.inbox); e == nil {
+		t.Fatalf("cursor after load on %#v, want an email row", m.inbox.SelectedItem())
+	}
+}
+
+// When a whole group above the cursor disappears, the cursor must land on
+// the email that followed the removed one, not one row further.
+func TestRemoveFromListGroupAboveEmpties(t *testing.T) {
+	m := groupedTestModel("ToScreen")
+	m.sortField, m.sortReverse = "date", true
+	base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	mk := func(uid uint32, to, from string, h int) imap.Email {
+		e := em(uid, to, "")
+		e.From, e.Date = from, base.Add(time.Duration(h)*time.Hour)
+		return e
+	}
+	a := mk(1, "simon@example.com", "S <s@x.com>", 10)
+	b := mk(2, "inquiries@example.com", "S <s@x.com>", 9)
+	tt := mk(3, "inquiries@example.com", "T <t@x.com>", 8)
+	v := mk(4, "inquiries@example.com", "V <v@x.com>", 7)
+	m.emails = []imap.Email{a, b, tt, v}
+	m.applyFilter() // [hdr simon, A, hdr inquiries, B, T, V]
+	for i, it := range m.inbox.Items() {
+		if e, ok := it.(emailItem); ok && e.email.UID == 2 {
+			m.inbox.Select(i)
+		}
+	}
+	m.removeFromList([]imap.Email{a, b})
+	if e := selectedEmail(m.inbox); e == nil || e.UID != 3 {
+		t.Fatalf("cursor on %#v, want T (uid 3)", m.inbox.SelectedItem())
+	}
+}
+
+// Folding a group drops its marks, so x/I/O on another group never acts on
+// mail hidden in the fold.
+func TestZaCollapseDropsMarksOfFoldedGroup(t *testing.T) {
+	m := groupedTestModel("ToScreen")
+	m.applyFilter()
+	m.markedUIDs[6] = true // inquiries
+	m.markedUIDs[2] = true // other
+	m.inbox.Select(1)
+	m = pressKeys(t, m, "z", "a")
+	if m.markedUIDs[6] {
+		t.Fatal("mark on a folded email survived za")
+	}
+	if !m.markedUIDs[2] {
+		t.Fatal("mark in another group was dropped")
 	}
 }

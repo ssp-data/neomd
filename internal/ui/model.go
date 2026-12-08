@@ -1907,6 +1907,12 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 	}
 	prev := selectedEmail(m.inbox)
 	idx := m.inbox.Index()
+	// Grouped ToScreen: headers vanish with their groups, so index arithmetic
+	// drifts. Remember the email that should take the cursor instead.
+	var successor *imap.Email
+	if m.groupedView() {
+		successor = survivingEmailNear(m.inbox.Items(), idx, func(e imap.Email) bool { return gone[key(e)] })
+	}
 	above := 0 // removed rows above the cursor shift the next row up
 	for i, it := range m.inbox.Items() {
 		if i >= idx {
@@ -1939,6 +1945,10 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 		m.reselectEmail(prev)
 		return cmd
 	}
+	if successor != nil {
+		m.reselectEmail(successor)
+		return cmd
+	}
 	idx -= above
 	n := len(m.inbox.Items())
 	if idx >= n {
@@ -1951,6 +1961,22 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 		m.inbox.Select(nearestEmailRow(m.inbox.Items(), idx))
 	}
 	return cmd
+}
+
+// survivingEmailNear returns the first email row after idx that is not
+// removed, else the last one before it, else nil.
+func survivingEmailNear(items []list.Item, idx int, removed func(imap.Email) bool) *imap.Email {
+	for i := idx + 1; i < len(items); i++ {
+		if e, ok := items[i].(emailItem); ok && !removed(e.email) {
+			return &e.email
+		}
+	}
+	for i := idx - 1; i >= 0; i-- {
+		if e, ok := items[i].(emailItem); ok && !removed(e.email) {
+			return &e.email
+		}
+	}
+	return nil
 }
 
 // nearestEmailRow returns idx, or — when idx is a ToScreen group header —
@@ -4917,7 +4943,11 @@ func (m *Model) applyFilter() tea.Cmd {
 	}
 	if m.groupedView() {
 		groups := groupEmails(filtered, m.cfg.MyAddressPatterns(), m.cfg.Screener.Groups.Order)
-		return setGroupedEmails(&m.inbox, groups, m.collapsedGroups, m.markedUIDs, m.spyPixelKeys, m.sortField, m.sortReverse, titleOf)
+		cmd := setGroupedEmails(&m.inbox, groups, m.collapsedGroups, m.markedUIDs, m.spyPixelKeys, m.sortField, m.sortReverse, titleOf)
+		// Row 0 is always a header: start (and stay after refreshes) on an
+		// email row so the first I/O/F/P acts. za re-selects its header after.
+		m.inbox.Select(nearestEmailRow(m.inbox.Items(), m.inbox.Index()))
+		return cmd
 	}
 	return setEmails(&m.inbox, filtered, m.markedUIDs, m.spyPixelKeys, m.shouldPrefixFolderInSubject(), m.sortField, m.sortReverse, noThread, titleOf)
 }
@@ -4947,6 +4977,14 @@ func (m *Model) toggleSelectedGroup() tea.Cmd {
 		delete(m.collapsedGroups, key)
 	} else {
 		m.collapsedGroups[key] = true
+		// Folded mail is hidden: drop its marks so x/I/O elsewhere never
+		// act on something the user can no longer see.
+		mine := m.cfg.MyAddressPatterns()
+		for _, e := range m.emails {
+			if m.markedUIDs[e.UID] && recipientGroupKey(e, mine) == key {
+				delete(m.markedUIDs, e.UID)
+			}
+		}
 	}
 	cmd := m.applyFilter()
 	for i, it := range m.inbox.Items() {

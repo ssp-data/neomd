@@ -429,7 +429,9 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   `[screener.groups] order` → config order → A–Z → `other` last. Groups never
   auto-collapse; `za` folds, session-only. Header rows are `groupHeaderItem`, not
   `emailItem`, so no email action can ever hit them; after screening, the cursor skips
-  headers (`nearestEmailRow`). Tests: `TestRecipientGroupKey`, `TestGroupEmailsOrder`,
+  headers (`nearestEmailRow`, `survivingEmailNear`); the cursor never rests on a header after a
+  load/refresh; folding drops marks of the folded emails. Tests: `TestGroupedViewCursorStartsOnEmail`,
+  `TestRemoveFromListGroupAboveEmpties`, `TestZaCollapseDropsMarksOfFoldedGroup`, `TestRecipientGroupKey`, `TestGroupEmailsOrder`,
   `TestSetGroupedEmailsItems`, `TestGroupedHeaderSelectionIsNotAnEmail`,
   `TestApplyFilterGroupsOnlyInToScreen`, `TestRemoveFromListSkipsGroupHeaders`,
   `TestZaTogglesGroupFromEmailRow`, `TestZaOutsideToScreenIsNoop`,
