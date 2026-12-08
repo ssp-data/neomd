@@ -23,7 +23,7 @@ To update both the help overlay and this document at once, edit that file and ru
 | `G` | jump to bottom |
 | `enter / l` | open email |
 | `h / q / esc` | back to inbox (from reader) |
-| `h / esc  (inbox)` | back one level — clear marks, close a temporary view (Search / Thread / Sender / Merged) or clear the / filter and z unread-only |
+| `h / esc  (inbox)` | back one level — clear marks, close a temporary view (Search / Thread / Sender / Merged) or clear the / filter and Z unread-only |
 | `?` | toggle help overlay (type to filter) |
 
 
@@ -64,6 +64,8 @@ To update both the help overlay and this document at once, edit that file and ru
 | `A` | archive (move to Archive, no screener update) |
 | `B` | move to Work/business (no screener update, if configured) |
 | `S` | dry-run screen inbox (loaded emails), then y/n |
+| `za` | ToScreen: collapse/expand the recipient group under the cursor (grouped by To address) |
+| `enter / l  (on group header)` | ToScreen: collapse/expand that recipient group |
 
 
 ### Move  (marked or cursor, no screener update)
@@ -212,7 +214,7 @@ To update both the help overlay and this document at once, edit that file and ru
 | Key | Action |
 |-----|--------|
 | `/` | filter loaded emails (From + Subject, in-memory) |
-| `z` | toggle unread-only view (zoomed out/zero inbox) |
+| `Z` | toggle unread-only view (zoomed out/zero inbox) |
 | `<space>/  or  :search` | IMAP search ALL emails on server (From + Subject) |
 | `?` | toggle this help |
 | `q` | quit  (from inbox) |
