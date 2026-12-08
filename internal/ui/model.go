@@ -819,8 +819,12 @@ type Model struct {
 	filterText   string
 
 	// showUnreadOnly filters the inbox to show only unread emails when true.
-	// Toggled with 'v' key.
+	// Toggled with 'Z'.
 	showUnreadOnly bool
+
+	// collapsedGroups holds the ToScreen recipient groups folded with za.
+	// Session-only: every start shows all groups expanded.
+	collapsedGroups map[string]bool
 
 	// pendingResetUIDs holds ToScreen UIDs awaiting y/n confirmation before
 	// being bulk-moved back to Inbox.
@@ -1944,9 +1948,33 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 		idx = 0
 	}
 	if n > 0 {
-		m.inbox.Select(idx)
+		m.inbox.Select(nearestEmailRow(m.inbox.Items(), idx))
 	}
 	return cmd
+}
+
+// nearestEmailRow returns idx, or — when idx is a ToScreen group header —
+// the first email row after it, else the last one before it. Screening the
+// last mail of a group must not park the cursor on the next header, where
+// I/O/F/P would act on nothing.
+func nearestEmailRow(items []list.Item, idx int) int {
+	if idx < 0 || idx >= len(items) {
+		return idx
+	}
+	if _, ok := items[idx].(groupHeaderItem); !ok {
+		return idx
+	}
+	for i := idx + 1; i < len(items); i++ {
+		if _, ok := items[i].(emailItem); ok {
+			return i
+		}
+	}
+	for i := idx - 1; i >= 0; i-- {
+		if _, ok := items[i].(emailItem); ok {
+			return i
+		}
+	}
+	return idx
 }
 
 // removalKeys names targets for pendingRemoval under the active account.
@@ -4882,7 +4910,18 @@ func (m *Model) applyFilter() tea.Cmd {
 	if m.merges != nil && (m.offTabFolder == "" || m.offTabFolder == "Search" || m.offTabFolder == "Everything") {
 		titleOf = m.merges.TitleOf
 	}
+	if m.groupedView() {
+		groups := groupEmails(filtered, m.cfg.MyAddressPatterns(), m.cfg.Screener.Groups.Order)
+		return setGroupedEmails(&m.inbox, groups, m.collapsedGroups, m.markedUIDs, m.spyPixelKeys, m.sortField, m.sortReverse, titleOf)
+	}
 	return setEmails(&m.inbox, filtered, m.markedUIDs, m.spyPixelKeys, m.shouldPrefixFolderInSubject(), m.sortField, m.sortReverse, noThread, titleOf)
+}
+
+// groupedView reports whether the list shows ToScreen grouped by recipient:
+// only the ToScreen folder tab itself, never off-tabs or IMAP search results.
+func (m Model) groupedView() bool {
+	return m.cfg != nil && len(m.folders) > 0 && m.offTabFolder == "" && !m.imapSearchResults &&
+		m.activeFolder() == m.cfg.Folders.ToScreen
 }
 
 // handleChord dispatches two-key sequences (g<x>, M<x>, space<x>).
