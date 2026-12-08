@@ -4546,11 +4546,16 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterText = ""
 		return m, m.applyFilter()
 
-	case "z":
+	case "z": // fold prefix (vim): za toggles the ToScreen recipient group
+		m.pendingKey = "z"
+		m.status = "fold:  za toggle group  (esc to cancel)"
+		return m, nil
+
+	case "Z":
 		// Toggle unread-only filter
 		m.showUnreadOnly = !m.showUnreadOnly
 		if m.showUnreadOnly {
-			m.status = "Showing unread only · z to show all"
+			m.status = "Showing unread only · Z to show all"
 		} else {
 			m.status = "Showing all emails"
 		}
@@ -4917,6 +4922,42 @@ func (m *Model) applyFilter() tea.Cmd {
 	return setEmails(&m.inbox, filtered, m.markedUIDs, m.spyPixelKeys, m.shouldPrefixFolderInSubject(), m.sortField, m.sortReverse, noThread, titleOf)
 }
 
+// toggleSelectedGroup folds or unfolds the ToScreen recipient group under the
+// cursor (its header or any of its email rows) and leaves the cursor on that
+// group's header.
+func (m *Model) toggleSelectedGroup() tea.Cmd {
+	if !m.groupedView() {
+		m.status = "za: groups only in ToScreen"
+		return nil
+	}
+	var key string
+	switch it := m.inbox.SelectedItem().(type) {
+	case groupHeaderItem:
+		key = it.key
+	case emailItem:
+		key = it.group
+	}
+	if key == "" {
+		return nil
+	}
+	if m.collapsedGroups == nil {
+		m.collapsedGroups = make(map[string]bool)
+	}
+	if m.collapsedGroups[key] {
+		delete(m.collapsedGroups, key)
+	} else {
+		m.collapsedGroups[key] = true
+	}
+	cmd := m.applyFilter()
+	for i, it := range m.inbox.Items() {
+		if h, ok := it.(groupHeaderItem); ok && h.key == key {
+			m.inbox.Select(i)
+			break
+		}
+	}
+	return cmd
+}
+
 // groupedView reports whether the list shows ToScreen grouped by recipient:
 // only the ToScreen folder tab itself, never off-tabs or IMAP search results.
 func (m Model) groupedView() bool {
@@ -4927,6 +4968,11 @@ func (m Model) groupedView() bool {
 // handleChord dispatches two-key sequences (g<x>, M<x>, space<x>).
 func (m Model) handleChord(prefix, key string) (tea.Model, tea.Cmd) {
 	switch prefix {
+	case "z":
+		if key == "a" {
+			return m, m.toggleSelectedGroup()
+		}
+		return m, nil
 	case " ": // leader key — digit jumps to folder tab (1-based)
 		if key == "/" {
 			m.imapSearchActive = true

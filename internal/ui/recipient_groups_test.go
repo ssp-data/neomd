@@ -191,3 +191,71 @@ func TestRemoveFromListSkipsGroupHeaders(t *testing.T) {
 		t.Fatalf("cursor after removal on %#v, want email UID 6", m.inbox.SelectedItem())
 	}
 }
+
+func pressKeys(t *testing.T, m Model, keys ...string) Model {
+	t.Helper()
+	for _, k := range keys {
+		res, _ := m.updateInbox(key(k))
+		m = res.(Model)
+	}
+	return m
+}
+
+func TestZaTogglesGroupFromEmailRow(t *testing.T) {
+	m := groupedTestModel("ToScreen")
+	m.applyFilter()
+	m.inbox.Select(1) // first inquiries email
+	m = pressKeys(t, m, "z", "a")
+	if !m.collapsedGroups["inquiries@example.com"] {
+		t.Fatal("za on an email row did not collapse its group")
+	}
+	for _, it := range m.inbox.Items() {
+		if e, ok := it.(emailItem); ok && e.group == "inquiries@example.com" {
+			t.Fatalf("collapsed group still shows email %d", e.email.UID)
+		}
+	}
+	h, ok := m.inbox.SelectedItem().(groupHeaderItem)
+	if !ok || h.key != "inquiries@example.com" || !h.collapsed {
+		t.Fatalf("cursor after za = %#v, want collapsed inquiries header", m.inbox.SelectedItem())
+	}
+	m = pressKeys(t, m, "z", "a") // toggle again from the header
+	if m.collapsedGroups["inquiries@example.com"] {
+		t.Fatal("second za did not expand the group")
+	}
+	n := 0
+	for _, it := range m.inbox.Items() {
+		if e, ok := it.(emailItem); ok && e.group == "inquiries@example.com" {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("expanded group shows %d emails, want 2", n)
+	}
+}
+
+func TestZaOutsideToScreenIsNoop(t *testing.T) {
+	m := groupedTestModel("Inbox")
+	m.applyFilter()
+	before := len(m.inbox.Items())
+	m = pressKeys(t, m, "z", "a")
+	if len(m.collapsedGroups) != 0 || len(m.inbox.Items()) != before {
+		t.Fatalf("za outside ToScreen changed state: collapsed=%v items=%d→%d", m.collapsedGroups, before, len(m.inbox.Items()))
+	}
+}
+
+func TestShiftZTogglesUnreadOnly(t *testing.T) {
+	m := groupedTestModel("Inbox")
+	m.applyFilter()
+	m = pressKeys(t, m, "Z")
+	if !m.showUnreadOnly {
+		t.Fatal("Z did not enable unread-only")
+	}
+	m = pressKeys(t, m, "Z")
+	if m.showUnreadOnly {
+		t.Fatal("second Z did not disable unread-only")
+	}
+	m = pressKeys(t, m, "z")
+	if m.showUnreadOnly || m.pendingKey != "z" {
+		t.Fatalf("plain z: showUnreadOnly=%v pendingKey=%q, want false/\"z\"", m.showUnreadOnly, m.pendingKey)
+	}
+}
