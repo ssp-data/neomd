@@ -174,7 +174,7 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   list individual messages. Enter/`l`/`T` on that row opens the members across folders
   (`SearchByMessageIDs`: Message-ID OR In-Reply-To, capped at the `mergeSearchMaxIDs`
   = 100 most recently stored ids) in a `Merged: <title>` off-tab; `T` on a normal row is
-  unchanged. `esc` or `h` closes any off-tab view (or clears `/` and `z`) — `h` mirrors
+  unchanged. `esc` or `h` closes any off-tab view (or clears `/` and `Z`) — `h` mirrors
   the reader's "back" and still pages up when nothing is open (test
   `TestInboxHKeyClosesOffTabView`). Bulk keys and `m` expand
   to the members via `targetEmails()`. Sender rules are applied on every folder load
@@ -421,6 +421,21 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   `TestRunRead_JSONShape`.
 
 ## Inbox Display
+
+- **ToScreen is grouped by recipient address** (`internal/ui/recipient_groups.go`,
+  `setGroupedEmails` in `inbox.go`, `groupedView`/`toggleSelectedGroup` in `model.go`) —
+  only on the ToScreen tab itself (never off-tabs/search). Group = first own address in
+  To/Cc (`config.MyAddressPatterns`), else first To, else `other`. Order:
+  `[screener.groups] order` → config order → A–Z → `other` last. Groups never
+  auto-collapse; `za` (or `enter`/`l` on a header) folds, session-only. Header rows are `groupHeaderItem`, not
+  `emailItem`, so no email action can ever hit them; after screening, the cursor skips
+  headers (`nearestEmailRow`, `survivingEmailNear`); the cursor never rests on a header after a
+  load/refresh; folding drops marks of the folded emails. Tests: `TestGroupedViewCursorStartsOnEmail`,
+  `TestRemoveFromListGroupAboveEmpties`, `TestZaCollapseDropsMarksOfFoldedGroup`, `TestRecipientGroupKey`, `TestGroupEmailsOrder`,
+  `TestSetGroupedEmailsItems`, `TestGroupedHeaderSelectionIsNotAnEmail`,
+  `TestApplyFilterGroupsOnlyInToScreen`, `TestRemoveFromListSkipsGroupHeaders`,
+  `TestZaTogglesGroupFromEmailRow`, `TestZaOutsideToScreenIsNoop`,
+  `TestShiftZTogglesUnreadOnly`, `TestMyAddressPatternsOrder`.
 
 - **Rows never overflow the terminal width** — complex scripts (Bengali/Arabic/Thai/emoji)
   collapse to `·` for display only; CJK passes through (East Asian Wide is deterministic);
@@ -876,4 +891,6 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   markdown tables.
 - **Avoid modifier keys for new bindings** — user's tmux prefix is `C-t`; `ctrl+a`/`ctrl+e`
   collide with textinput line-start/end. Prefer plain letters, especially on pre-send.
+- **`z` is a fold chord prefix in the inbox (vim `za`), unread-only is `Z`** — do not bind
+  plain `z` again. Tests: `TestShiftZTogglesUnreadOnly`, `TestZaTogglesGroupFromEmailRow`.
 - **README.md syncs to the docs site** (`scripts/sync-readme-to-docs.sh` via `make docs`).

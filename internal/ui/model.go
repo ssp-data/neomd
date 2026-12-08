@@ -819,8 +819,12 @@ type Model struct {
 	filterText   string
 
 	// showUnreadOnly filters the inbox to show only unread emails when true.
-	// Toggled with 'v' key.
+	// Toggled with 'Z'.
 	showUnreadOnly bool
+
+	// collapsedGroups holds the ToScreen recipient groups folded with za.
+	// Session-only: every start shows all groups expanded.
+	collapsedGroups map[string]bool
 
 	// pendingResetUIDs holds ToScreen UIDs awaiting y/n confirmation before
 	// being bulk-moved back to Inbox.
@@ -1903,6 +1907,12 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 	}
 	prev := selectedEmail(m.inbox)
 	idx := m.inbox.Index()
+	// Grouped ToScreen: headers vanish with their groups, so index arithmetic
+	// drifts. Remember the email that should take the cursor instead.
+	var successor *imap.Email
+	if m.groupedView() {
+		successor = survivingEmailNear(m.inbox.Items(), idx, func(e imap.Email) bool { return gone[key(e)] })
+	}
 	above := 0 // removed rows above the cursor shift the next row up
 	for i, it := range m.inbox.Items() {
 		if i >= idx {
@@ -1935,6 +1945,10 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 		m.reselectEmail(prev)
 		return cmd
 	}
+	if successor != nil {
+		m.reselectEmail(successor)
+		return cmd
+	}
 	idx -= above
 	n := len(m.inbox.Items())
 	if idx >= n {
@@ -1944,9 +1958,49 @@ func (m *Model) removeFromList(targets []imap.Email) tea.Cmd {
 		idx = 0
 	}
 	if n > 0 {
-		m.inbox.Select(idx)
+		m.inbox.Select(nearestEmailRow(m.inbox.Items(), idx))
 	}
 	return cmd
+}
+
+// survivingEmailNear returns the first email row after idx that is not
+// removed, else the last one before it, else nil.
+func survivingEmailNear(items []list.Item, idx int, removed func(imap.Email) bool) *imap.Email {
+	for i := idx + 1; i < len(items); i++ {
+		if e, ok := items[i].(emailItem); ok && !removed(e.email) {
+			return &e.email
+		}
+	}
+	for i := idx - 1; i >= 0; i-- {
+		if e, ok := items[i].(emailItem); ok && !removed(e.email) {
+			return &e.email
+		}
+	}
+	return nil
+}
+
+// nearestEmailRow returns idx, or — when idx is a ToScreen group header —
+// the first email row after it, else the last one before it. Screening the
+// last mail of a group must not park the cursor on the next header, where
+// I/O/F/P would act on nothing.
+func nearestEmailRow(items []list.Item, idx int) int {
+	if idx < 0 || idx >= len(items) {
+		return idx
+	}
+	if _, ok := items[idx].(groupHeaderItem); !ok {
+		return idx
+	}
+	for i := idx + 1; i < len(items); i++ {
+		if _, ok := items[i].(emailItem); ok {
+			return i
+		}
+	}
+	for i := idx - 1; i >= 0; i-- {
+		if _, ok := items[i].(emailItem); ok {
+			return i
+		}
+	}
+	return idx
 }
 
 // removalKeys names targets for pendingRemoval under the active account.
@@ -2223,12 +2277,17 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 		}
 		snapshot := sc.Snapshot()
 		seenSenders := make(map[string]bool)
+		// touched lists the senders whose list entries this batch changes, so
+		// a rollback reverts only those and leaves entries other instances
+		// wrote meanwhile alone.
+		var touched []string
 		for _, o := range expandedOps {
 			sender := normalizedSender(o.from)
 			if seenSenders[sender] {
 				continue
 			}
 			seenSenders[sender] = true
+			touched = append(touched, o.from)
 			var err error
 			switch action {
 			case "I":
@@ -2243,7 +2302,7 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 				err = sc.MarkSpam(o.from)
 			}
 			if err != nil {
-				_ = sc.Restore(snapshot)
+				_ = sc.Restore(snapshot, touched...)
 				return batchDoneMsg{err: err}
 			}
 		}
@@ -2259,7 +2318,7 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 							rollbackErrs = append(rollbackErrs, fmt.Sprintf("%s:%d→%s (%v)", u.toFolder, u.uid, u.fromFolder, undoErr))
 						}
 					}
-					if restoreErr := sc.Restore(snapshot); restoreErr != nil {
+					if restoreErr := sc.Restore(snapshot, touched...); restoreErr != nil {
 						rollbackErrs = append(rollbackErrs, "screener restore: "+restoreErr.Error())
 					}
 					if len(rollbackErrs) > 0 {
@@ -3546,7 +3605,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = fmt.Sprintf("Screen-all: fetched %d/%d emails…", fetched, msg.total)
 			return m, tea.Batch(m.spinner.Tick, m.deepScreenClassifyCmd(msg.emails, msg.remaining, msg.total))
 		}
-		// All batches done — classify in-memory (O(1) map lookups).
+		// All batches done — classify in-memory (O(1) map lookups), after
+		// picking up list changes made by other instances since startup.
+		_, _ = m.screener.Refresh()
 		inboxFolder := m.cfg.Folders.Inbox
 		var moves []autoScreenMove
 		for i := range msg.emails {
@@ -4511,11 +4572,16 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.filterText = ""
 		return m, m.applyFilter()
 
-	case "z":
+	case "z": // fold prefix (vim): za toggles the ToScreen recipient group
+		m.pendingKey = "z"
+		m.status = "fold:  za toggle group  (esc to cancel)"
+		return m, nil
+
+	case "Z":
 		// Toggle unread-only filter
 		m.showUnreadOnly = !m.showUnreadOnly
 		if m.showUnreadOnly {
-			m.status = "Showing unread only · z to show all"
+			m.status = "Showing unread only · Z to show all"
 		} else {
 			m.status = "Showing all emails"
 		}
@@ -4562,6 +4628,9 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, m.fetchFolderCmd(m.activeFolder()))
 
 	case "enter", "l":
+		if _, ok := m.inbox.SelectedItem().(groupHeaderItem); ok {
+			return m, m.toggleSelectedGroup() // ToScreen group header: fold/unfold like za
+		}
 		if it, ok := selectedItem(m.inbox); ok && it.merge != nil {
 			m.loading = true
 			return m, tea.Batch(m.spinner.Tick, m.fetchMergeCmd(it.merge.title, m.merges.IDs(it.merge.title), it.merge.members))
@@ -4875,12 +4944,76 @@ func (m *Model) applyFilter() tea.Cmd {
 	if m.merges != nil && (m.offTabFolder == "" || m.offTabFolder == "Search" || m.offTabFolder == "Everything") {
 		titleOf = m.merges.TitleOf
 	}
+	if m.groupedView() {
+		groups := groupEmails(filtered, m.cfg.MyAddressPatterns(), m.cfg.Screener.Groups.Order)
+		cmd := setGroupedEmails(&m.inbox, groups, m.collapsedGroups, m.markedUIDs, m.spyPixelKeys, m.sortField, m.sortReverse, titleOf)
+		// Row 0 is always a header: start (and stay after refreshes) on an
+		// email row so the first I/O/F/P acts. za re-selects its header after.
+		m.inbox.Select(nearestEmailRow(m.inbox.Items(), m.inbox.Index()))
+		return cmd
+	}
 	return setEmails(&m.inbox, filtered, m.markedUIDs, m.spyPixelKeys, m.shouldPrefixFolderInSubject(), m.sortField, m.sortReverse, noThread, titleOf)
+}
+
+// toggleSelectedGroup folds or unfolds the ToScreen recipient group under the
+// cursor (its header or any of its email rows) and leaves the cursor on that
+// group's header.
+func (m *Model) toggleSelectedGroup() tea.Cmd {
+	if !m.groupedView() {
+		m.status = "za: groups only in ToScreen"
+		return nil
+	}
+	var key string
+	switch it := m.inbox.SelectedItem().(type) {
+	case groupHeaderItem:
+		key = it.key
+	case emailItem:
+		key = it.group
+	}
+	if key == "" {
+		return nil
+	}
+	if m.collapsedGroups == nil {
+		m.collapsedGroups = make(map[string]bool)
+	}
+	if m.collapsedGroups[key] {
+		delete(m.collapsedGroups, key)
+	} else {
+		m.collapsedGroups[key] = true
+		// Folded mail is hidden: drop its marks so x/I/O elsewhere never
+		// act on something the user can no longer see.
+		mine := m.cfg.MyAddressPatterns()
+		for _, e := range m.emails {
+			if m.markedUIDs[e.UID] && recipientGroupKey(e, mine) == key {
+				delete(m.markedUIDs, e.UID)
+			}
+		}
+	}
+	cmd := m.applyFilter()
+	for i, it := range m.inbox.Items() {
+		if h, ok := it.(groupHeaderItem); ok && h.key == key {
+			m.inbox.Select(i)
+			break
+		}
+	}
+	return cmd
+}
+
+// groupedView reports whether the list shows ToScreen grouped by recipient:
+// only the ToScreen folder tab itself, never off-tabs or IMAP search results.
+func (m Model) groupedView() bool {
+	return m.cfg != nil && len(m.folders) > 0 && m.offTabFolder == "" && !m.imapSearchResults &&
+		m.activeFolder() == m.cfg.Folders.ToScreen
 }
 
 // handleChord dispatches two-key sequences (g<x>, M<x>, space<x>).
 func (m Model) handleChord(prefix, key string) (tea.Model, tea.Cmd) {
 	switch prefix {
+	case "z":
+		if key == "a" {
+			return m, m.toggleSelectedGroup()
+		}
+		return m, nil
 	case " ": // leader key — digit jumps to folder tab (1-based)
 		if key == "/" {
 			m.imapSearchActive = true

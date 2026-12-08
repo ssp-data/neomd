@@ -86,6 +86,11 @@ feed         = "~/.config/neomd/lists/feed.txt"
 papertrail   = "~/.config/neomd/lists/papertrail.txt"
 spam         = "~/.config/neomd/lists/spam.txt"
 
+# [screener.groups]        # optional: order of the ToScreen recipient groups (see Screener docs)
+# order = ["inquiries@example.com", "simon@example.com", "*@example.org"]
+# default (unset): accounts' from + alternative_emails, [[senders]], root alternative_emails
+#                  in config order → other addresses A–Z → "other" last
+
 [folders]
 inbox        = "INBOX"
 sent         = "Sent"

@@ -82,28 +82,70 @@ func (c *Config) MatchesAlternative(addr string) bool {
 // matchesAlternative is case-insensitive; "*@domain" and "@domain" entries
 // match every address at exactly that domain.
 func matchesAlternative(list []string, addr string) bool {
-	addr = strings.ToLower(strings.TrimSpace(addr))
-	if addr == "" {
-		return false
-	}
 	for _, al := range list {
-		al = strings.ToLower(strings.TrimSpace(al))
-		switch {
-		case al == "":
-			continue
-		case strings.HasPrefix(al, "*@"):
-			if strings.HasSuffix(addr, al[1:]) && strings.Count(addr, "@") == 1 {
-				return true
-			}
-		case strings.HasPrefix(al, "@"):
-			if strings.HasSuffix(addr, al) && strings.Count(addr, "@") == 1 {
-				return true
-			}
-		case al == addr:
+		if MatchesAddrPattern(al, addr) {
 			return true
 		}
 	}
 	return false
+}
+
+// MatchesAddrPattern reports whether the bare address addr matches one
+// alternative_emails-style pattern: an exact address, or "*@domain" /
+// "@domain" for every address at exactly that domain. Case-insensitive.
+func MatchesAddrPattern(pattern, addr string) bool {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	al := strings.ToLower(strings.TrimSpace(pattern))
+	if addr == "" || al == "" {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(al, "*@"):
+		return strings.HasSuffix(addr, al[1:]) && strings.Count(addr, "@") == 1
+	case strings.HasPrefix(al, "@"):
+		return strings.HasSuffix(addr, al) && strings.Count(addr, "@") == 1
+	}
+	return al == addr
+}
+
+// MyAddressPatterns lists every address (or "*@domain" pattern) that is
+// "me", in config order: each account's From, then that account's
+// alternative_emails; then each [[senders]] From; then the root-level
+// alternative_emails. Lowercased and deduplicated (first occurrence wins).
+// It is the default importance order of the ToScreen recipient groups.
+func (c *Config) MyAddressPatterns() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	bare := func(from string) string {
+		if a, err := mail.ParseAddress(from); err == nil {
+			return a.Address
+		}
+		return from
+	}
+	for _, a := range c.ActiveAccounts() {
+		add(bare(a.From))
+		for _, al := range a.AlternativeEmails {
+			add(al)
+		}
+	}
+	for _, s := range c.Senders {
+		add(bare(s.From))
+	}
+	for _, al := range c.AlternativeEmails {
+		add(al)
+	}
+	return out
 }
 
 // IsOAuth2 reports whether this account uses OAuth2 instead of password auth.
@@ -133,6 +175,19 @@ type ScreenerConfig struct {
 	PaperTrail  string `toml:"papertrail"`
 	Spam        string `toml:"spam"`
 	Notify      string `toml:"notify"` // optional: addresses or @domain entries that fire desktop notifications
+
+	// Groups orders the recipient groups of the ToScreen folder
+	// ([screener.groups] in config.toml).
+	Groups ScreenerGroupsConfig `toml:"groups"`
+}
+
+// ScreenerGroupsConfig overrides the importance order of ToScreen's
+// recipient groups. Order entries are addresses or "*@domain" patterns
+// (matched like alternative_emails); groups they match come first, in list
+// order. Unlisted groups follow in config order (see MyAddressPatterns),
+// then alphabetically, with "other" last.
+type ScreenerGroupsConfig struct {
+	Order []string `toml:"order"`
 }
 
 // Theme overrides individual colour slots used by the UI. Any field left
