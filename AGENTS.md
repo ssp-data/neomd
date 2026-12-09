@@ -462,6 +462,14 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   break comma-splitting fall back to the bare address. Tests:
   `TestFormatEnvelopeAddr`, `TestExpandSearchQueries`,
   `TestContactNamesForResolvesBareAddresses`.
+- **Server search never spins forever** — `space /` runs under a 30s deadline
+  (`imapSearchTimeout`, `internal/ui/search.go`); `withConnRetryable` closes the socket
+  when a non-nil ctx ends (`closeOnDone`) because go-imap v2 `Wait()` ignores ctx, then
+  drops the conn without retry; `SearchAllFolders` returns the ctx error rather than
+  "no results". `esc`/`ctrl+c` cancel a running search (`cancelIMAPSearch`; `ctrl+c`
+  must not quit then), and stale results are dropped by `imapSearchSeq`. Tests:
+  `TestMem_WithConnRetry_DeadlineUnblocksHungWait`,
+  `TestMem_SearchAllFolders_ReportsCtxError`, `TestIMAPSearch_EscAndCtrlCCancel`.
 - **Optimistic removal is never trusted past an error** — `x`/`A`/`B`/`M*`/`I O F P $`
   and auto-screen drop rows via `removeFromList` (`internal/ui/model.go`) before the
   MOVE runs; `removeFromList` rebuilds the list so the cursor lands on the same

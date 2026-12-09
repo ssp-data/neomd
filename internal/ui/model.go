@@ -2,6 +2,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -808,9 +809,11 @@ type Model struct {
 	cmdHistI   int      // -1 = not browsing history; 0..n = history index
 
 	// IMAP server-side search (ctrl+/)
-	imapSearchActive  bool   // true while typing in the IMAP search prompt
-	imapSearchText    string // current IMAP search query
-	imapSearchResults bool   // true when displaying IMAP search results (esc to clear)
+	imapSearchActive  bool               // true while typing in the IMAP search prompt
+	imapSearchText    string             // current IMAP search query
+	imapSearchCancel  context.CancelFunc // non-nil while a space-/ search runs; esc/ctrl+c cancels
+	imapSearchSeq     int                // bumped per launch/cancel; stale results are dropped
+	imapSearchResults bool               // true when displaying IMAP search results (esc to clear)
 
 	// filterActive / filterText implement our own inbox search.
 	// We bypass bubbles/list's built-in filter because SetShowTitle(false)
@@ -4170,6 +4173,12 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	// ── Running server search: esc / ctrl+c cancel it (ctrl+c does not quit) ──
+	if m.imapSearchCancel != nil && (key == "esc" || key == "ctrl+c") {
+		m.cancelIMAPSearch()
+		return m, nil
+	}
+
 	// ── IMAP server-side search mode ────────────────────────────────
 	if m.imapSearchActive {
 		mm, cmd, consumed := m.updateIMAPSearch(key)
@@ -4252,8 +4261,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.offTabFolder = ""
 			// If we have a pending search query, restore search results instead of activeFolder
 			if m.imapSearchText != "" {
-				m.loading = true
-				return m, tea.Batch(m.spinner.Tick, m.imapSearchAllCmd(m.imapSearchText))
+				return m, m.startIMAPSearch(m.imapSearchText)
 			}
 			m.loading = true
 			m.refreshing = false

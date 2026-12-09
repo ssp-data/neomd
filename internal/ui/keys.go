@@ -77,7 +77,7 @@ var HelpSections = []HelpSection{
 	}},
 	{"Leader Key Mappings (space prefix)", [][2]string{
 		{"<space>1 … <space>9", "jump to folder tab by number (Inbox=1, ToScreen=2, …)"},
-		{"<space>/", "IMAP search ALL emails on server (From + Subject)"},
+		{"<space>/", "IMAP search ALL emails on server (From + Subject); esc / ctrl+c cancels a running search, 30s timeout"},
 		{"<space>c", "contacts picker — browse harvested + [contacts] file names; / filter, y copy address, Y copy \"Name <addr>\", enter compose to contact"},
 		{"<space>S", "scan current folder for spy pixels (skips already scanned)"},
 		{"<space>t", "tag picker — enter toggles an IMAP keyword tag on marked/cursor email(s) ([tags] enabled = false turns it off); a new tag, / find, chips show before the subject; f filters the list to emails with that tag (any of several), F clears — the filter stays on across folders until esc; D deletes a tag (asks y/n, then removes it from every email in all folders of the account); <space>t again or esc closes"},

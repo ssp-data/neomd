@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/sspaeti/neomd/internal/contacts"
@@ -28,13 +31,14 @@ type imapSearchResultMsg struct {
 	emails []imap.Email
 	query  string
 	err    error
+	seq    int // imapSearchSeq at launch; stale (cancelled) results are dropped
 }
 
 // imapSearchAllCmd runs IMAP SEARCH across all configured folders.
 // The query is expanded with addresses of known contacts whose display name
 // matches (see expandSearchQueries) so searching "louise" also finds messages
 // that only carry her bare address in the headers.
-func (m Model) imapSearchAllCmd(query string) tea.Cmd {
+func (m Model) imapSearchAllCmd(ctx context.Context, cancel context.CancelFunc, seq int, query string) tea.Cmd {
 	cli := m.imapCli()
 	f := m.cfg.Folders
 	folders := []string{
@@ -47,24 +51,75 @@ func (m Model) imapSearchAllCmd(query string) tea.Cmd {
 	}
 	queries := expandSearchQueries(query, m.contacts)
 	return func() tea.Msg {
-		var all []imap.Email
-		seen := make(map[string]bool)
-		var firstErr error
-		for i, q := range queries {
-			emails, err := cli.SearchAllFolders(nil, folders, q)
-			if err != nil && i == 0 {
-				firstErr = err // only the user's literal query reports errors
+		defer cancel()
+		res := make(chan imapSearchResultMsg, 1)
+		safeGo(func() { res <- runIMAPSearch(ctx, cli, folders, queries, query) })
+		// The select also covers waiting for the connection lock, which the
+		// ctx (honoured only once the search holds the connection) cannot.
+		select {
+		case r := <-res:
+			r.seq = seq
+			return r
+		case <-ctx.Done():
+			err := ctx.Err()
+			if errors.Is(err, context.DeadlineExceeded) {
+				err = fmt.Errorf("timed out after %s (server slow or connection hung)", imapSearchTimeout)
 			}
-			for _, e := range emails {
-				key := fmt.Sprintf("%s\x00%d", e.Folder, e.UID)
-				if !seen[key] {
-					seen[key] = true
-					all = append(all, e)
-				}
+			return imapSearchResultMsg{query: query, err: err, seq: seq}
+		}
+	}
+}
+
+// startIMAPSearch launches a space-/ search that esc/ctrl+c can cancel
+// (cancelIMAPSearch) and that gives up after imapSearchTimeout.
+func (m *Model) startIMAPSearch(query string) tea.Cmd {
+	if m.imapSearchCancel != nil {
+		m.imapSearchCancel() // a newer search supersedes a running one
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), imapSearchTimeout)
+	m.imapSearchSeq++
+	m.imapSearchCancel = cancel
+	m.loading = true
+	return tea.Batch(m.spinner.Tick, m.imapSearchAllCmd(ctx, cancel, m.imapSearchSeq, query))
+}
+
+// cancelIMAPSearch stops a running space-/ search. Closing its context drops
+// the in-flight IMAP connection (closeOnDone); the next action reconnects.
+// Bumping imapSearchSeq makes the late result message a no-op.
+func (m *Model) cancelIMAPSearch() {
+	m.imapSearchCancel()
+	m.imapSearchCancel = nil
+	m.imapSearchSeq++
+	m.loading = false
+	m.status = "Search cancelled"
+	m.isError = false
+}
+
+// imapSearchTimeout bounds a space-/ search so a hung connection or a very
+// slow server surfaces as an error instead of an endless spinner.
+var imapSearchTimeout = 30 * time.Second
+
+func runIMAPSearch(ctx context.Context, cli *imap.Client, folders, queries []string, query string) imapSearchResultMsg {
+	var all []imap.Email
+	seen := make(map[string]bool)
+	var firstErr error
+	for i, q := range queries {
+		emails, err := cli.SearchAllFolders(ctx, folders, q)
+		if err != nil && i == 0 {
+			firstErr = err // only the user's literal query reports errors
+		}
+		if ctx.Err() != nil {
+			return imapSearchResultMsg{query: query, err: ctx.Err()}
+		}
+		for _, e := range emails {
+			key := fmt.Sprintf("%s\x00%d", e.Folder, e.UID)
+			if !seen[key] {
+				seen[key] = true
+				all = append(all, e)
 			}
 		}
-		return imapSearchResultMsg{emails: all, query: query, err: firstErr}
 	}
+	return imapSearchResultMsg{emails: all, query: query, err: firstErr}
 }
 
 // expandSearchQueries returns the original query plus per-address queries for
@@ -109,8 +164,7 @@ func (m *Model) updateIMAPSearch(key string) (tea.Model, tea.Cmd, bool) {
 			return m, nil, true
 		}
 		m.imapSearchActive = false
-		m.loading = true
-		return m, tea.Batch(m.spinner.Tick, m.imapSearchAllCmd(query)), true
+		return m, m.startIMAPSearch(query), true
 
 	case "backspace", "ctrl+h":
 		runes := []rune(m.imapSearchText)
@@ -131,6 +185,10 @@ func (m *Model) updateIMAPSearch(key string) (tea.Model, tea.Cmd, bool) {
 // handleIMAPSearchResult processes the result of an IMAP SEARCH command.
 // Displays results in a temporary "Search" off-tab.
 func (m *Model) handleIMAPSearchResult(msg imapSearchResultMsg) (tea.Model, tea.Cmd) {
+	if msg.seq != m.imapSearchSeq {
+		return m, nil // cancelled or superseded search
+	}
+	m.imapSearchCancel = nil
 	m.loading = false
 	if msg.err != nil {
 		m.status = "Search error: " + msg.err.Error()
