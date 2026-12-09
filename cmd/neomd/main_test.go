@@ -139,3 +139,18 @@ func TestParseMailto_PlusInAddress(t *testing.T) {
 		t.Errorf("Subject = %q, want %q", params.Subject, "a+b")
 	}
 }
+
+// A share-button link as a blog emits it (no recipient, %20 spaces, %27
+// apostrophe, %0A newlines in the body): the long subject must arrive whole.
+func TestParseMailto_ShareLinkNoRecipient(t *testing.T) {
+	params := parseMailto("mailto:?subject=Why%20One-Shotting%20Doesn%27t%20Work%20for%20Real%20Data%20Engineering%20ft.%20Joseph%20Machado&body=Short%20description.%0A%0Ahttps%3A%2F%2Fwww.ssp.sh%2Fblog%2Fone-shotting%2F")
+	if params.To != "" {
+		t.Errorf("To = %q, want empty", params.To)
+	}
+	if want := "Why One-Shotting Doesn't Work for Real Data Engineering ft. Joseph Machado"; params.Subject != want {
+		t.Errorf("Subject = %q, want %q", params.Subject, want)
+	}
+	if want := "Short description.\n\nhttps://www.ssp.sh/blog/one-shotting/"; params.Body != want {
+		t.Errorf("Body = %q, want %q", params.Body, want)
+	}
+}

@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/mattn/go-runewidth"
 	"github.com/sspaeti/neomd/internal/contacts"
 )
 
@@ -63,6 +64,38 @@ func newComposeModel() composeModel {
 	sub.Prompt = ""
 
 	return composeModel{to: to, cc: cc, bcc: bcc, subject: sub, step: stepTo, suggestI: -1}
+}
+
+// composeLabelWidth is the column styleInputLabel reserves for "Subject:" etc.
+const composeLabelWidth = 10
+
+// setWidth sizes the To/Cc/Bcc/Subject inputs to the terminal so long values
+// (a mailto subject, a "Re: Re: …" chain) are visible instead of scrolled in a
+// fixed 60-column box. Width is display only: CharLimit still caps the stored
+// value, and bubbles' textinput truncates at the end. termWidth <= 0 (before
+// the first WindowSizeMsg) keeps the 60-column default.
+func (c *composeModel) setWidth(termWidth int) {
+	if termWidth <= 0 {
+		return
+	}
+	// label + 1 cell for the cursor + 2 cells right margin
+	w := max(termWidth-composeLabelWidth-3, 20)
+	for _, f := range []*textinput.Model{&c.to, &c.cc, &c.bcc, &c.subject} {
+		f.Width = w
+		f.SetCursor(f.Position()) // re-run textinput's overflow/offset calculation for the new width
+	}
+}
+
+// showStartIfLong moves the cursor to the start of every field whose
+// prefilled value is wider than its box, so the beginning of e.g. a long
+// mailto subject is shown rather than its tail. Values that fit keep the
+// cursor at the end (SetValue's default), so short prefills behave as before.
+func (c *composeModel) showStartIfLong() {
+	for _, f := range []*textinput.Model{&c.to, &c.cc, &c.bcc, &c.subject} {
+		if f.Width > 0 && runewidth.StringWidth(f.Value()) > f.Width {
+			f.CursorStart()
+		}
+	}
 }
 
 // reset clears all fields and refocuses on To. Preserves knownAddrs.

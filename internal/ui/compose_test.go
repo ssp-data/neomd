@@ -115,3 +115,75 @@ func TestHarvestTypedRecipients(t *testing.T) {
 	// the write before TempDir cleanup runs.
 	waitForFile(t, cachePath)
 }
+
+const longSubject = "Why One-Shotting Doesn't Work for Real Data Engineering ft. Joseph Machado" // 76 cells
+
+// Before the first WindowSizeMsg the inputs keep the 60-column default;
+// afterwards they span the terminal minus the label column, with a floor.
+func TestComposeSetWidth(t *testing.T) {
+	c := newComposeModel()
+	c.setWidth(0)
+	if c.subject.Width != 60 {
+		t.Fatalf("setWidth(0) changed width to %d, want 60", c.subject.Width)
+	}
+	c.setWidth(120)
+	for name, f := range map[string]int{"to": c.to.Width, "cc": c.cc.Width, "bcc": c.bcc.Width, "subject": c.subject.Width} {
+		if f != 120-composeLabelWidth-3 {
+			t.Errorf("%s width = %d, want %d", name, f, 120-composeLabelWidth-3)
+		}
+	}
+	c.setWidth(15)
+	if c.subject.Width != 20 {
+		t.Errorf("narrow terminal: width = %d, want floor 20", c.subject.Width)
+	}
+}
+
+// A prefilled subject wider than the box shows its START (not the tail), and
+// a terminal wide enough shows it whole; a short one keeps the cursor at the end.
+func TestComposeLongPrefillShowsStart(t *testing.T) {
+	c := newComposeModel() // width 60 < 76
+	c.subject.SetValue(longSubject)
+	c.showStartIfLong()
+	if c.subject.Position() != 0 {
+		t.Errorf("long subject: cursor at %d, want 0", c.subject.Position())
+	}
+	if v := c.subject.View(); !strings.Contains(v, "hy One-Shotting") {
+		t.Errorf("long subject view should show the beginning, got %q", v)
+	}
+
+	c.setWidth(160)
+	if v := c.subject.View(); !strings.Contains(v, "Doesn't Work for Real Data Engineering ft. Joseph Machado") {
+		t.Errorf("wide terminal should show the whole subject, got %q", v)
+	}
+
+	short := newComposeModel()
+	short.subject.SetValue("Re: hello")
+	short.showStartIfLong()
+	if short.subject.Position() != len("Re: hello") {
+		t.Errorf("short subject: cursor at %d, want end %d", short.subject.Position(), len("Re: hello"))
+	}
+}
+
+// Widening after the cursor sat at the end of an overflowing value must
+// reset the scroll so the whole value is visible (offset recalculated).
+func TestComposeWidenAfterOverflow(t *testing.T) {
+	c := newComposeModel()
+	c.subject.SetValue(longSubject) // cursor at end, scrolled to the tail at width 60
+	if strings.Contains(c.subject.View(), "Why One") {
+		t.Fatalf("precondition: width 60 should hide the start")
+	}
+	c.setWidth(120)
+	if v := c.subject.View(); !strings.Contains(v, "Why One-Shotting") {
+		t.Errorf("after widening, start should be visible, got %q", v)
+	}
+}
+
+// The real limit is CharLimit (256), and it cuts at the END.
+func TestComposeSubjectCharLimitCutsEnd(t *testing.T) {
+	c := newComposeModel()
+	long := strings.Repeat("abcdefghij", 30) // 300
+	c.subject.SetValue(long)
+	if got := c.subject.Value(); len(got) != 256 || got != long[:256] {
+		t.Errorf("subject = %d chars (prefix kept: %v), want first 256", len(got), strings.HasPrefix(long, got))
+	}
+}

@@ -2911,6 +2911,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.inbox.SetSize(msg.Width, listH)
 		}
 		m.reader = newReader(msg.Width, msg.Height-3)
+		m.compose.setWidth(msg.Width)
 		return m, nil
 
 	case spinner.TickMsg:
@@ -3020,6 +3021,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if mp.Subject != "" {
 				m.compose.subject.SetValue(mp.Subject)
 			}
+			m.compose.showStartIfLong()
 			m.state = stateCompose
 			m.status = ""
 			m.isError = false
@@ -5791,6 +5793,7 @@ func (m Model) unsubscribe() (tea.Model, tea.Cmd) {
 			m.presendFromI = m.defaultFromIndex()
 			m.compose.to.SetValue(to)
 			m.compose.subject.SetValue(subject)
+			m.compose.showStartIfLong()
 			m.state = stateCompose
 			m.status = "unsubscribe: compose to " + to
 			m.isError = false
@@ -6484,6 +6487,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.compose.subject.SetValue(ps.subject)
 			m.compose.cc.SetValue(ps.cc)
 			m.compose.bcc.SetValue(ps.bcc)
+			m.compose.showStartIfLong()
 			m.compose.step = stepCC
 			m.compose.cc.Focus()
 			m.compose.fromPresend = true
