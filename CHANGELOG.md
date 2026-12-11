@@ -1,5 +1,11 @@
 # Changelog
 
+# 2026-12-11
+
+- **Fix: a link wrapped around an image is numbered and opens its real target** — for `[![alt](img "title")](href)` the link regex matched the inner image, so `space`+number opened the image URL (with its title glued on) and the real `href` had no number. `mdLinkRe` now accepts an image inside the link text, and the link list shows the image's alt text. Only the numbering bug of #40; the long-URL display option from that issue is not part of this change. Where: `internal/ui/reader.go`.
+
+- Tests: `TestExtractLinks_ImageWrappedLinkUsesHref`, `TestExtractLinks_ImageWrappedLinkWithEmptyAlt`, `TestExtractLinks_PlainAndBracketedLinksUnchanged`, `TestNumberLinks_ImageWrappedLinkGetsNumber`, `TestReader_ImageWrappedLinkNumberedInView` (`internal/ui/reader_image_link_test.go`).
+
 # 2026-12-08
 
 - **ToScreen is grouped by the address the mail was sent to** — with 10+ addresses forwarded into one unified inbox, screening needs to show *which* address a stranger wrote to (inquiries, main, an old address). ToScreen now shows one collapsible section per recipient address, `▾ inquiries@example.com (3)`, most important first. Group = the first of your own addresses in `To`/`Cc` (account `from`, `alternative_emails`, `[[senders]]`, root `alternative_emails`, `*@domain` patterns included), else the first `To` address (provider-only forwards get their own group), else `other`. Default order is config order, then the remaining addresses alphabetically, then `other`; `[screener.groups] order = [...]` puts the listed groups on top. Groups always start expanded; `za` (vim fold) on a header or any email in it, or `enter`/`l` on a header, collapses/expands that group for the session. Header rows are a separate list item type, so `I`/`O`/`F`/`P`, `enter` and marks never act on them, the cursor starts on the first email (not a header) and after screening lands on the next remaining email, and folding a group drops the marks of its hidden emails so `x`/`I`/`O` elsewhere never act on them. Where: `internal/ui/recipient_groups.go`, `internal/ui/inbox.go` (`setGroupedEmails`, `groupHeaderItem`), `internal/ui/model.go` (`groupedView`, `toggleSelectedGroup`, `nearestEmailRow`), `internal/config/config.go` (`ScreenerGroupsConfig`, `MyAddressPatterns`, `MatchesAddrPattern`). Docs: Screener → "ToScreen is grouped by recipient address".
