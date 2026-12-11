@@ -596,7 +596,7 @@ type Config struct {
 	// Accounts is the list of email accounts (use [[accounts]] in config.toml).
 	// For a single account the legacy [account] block is also accepted.
 	Accounts []AccountConfig `toml:"accounts"`
-	Account  AccountConfig   `toml:"account"` // legacy single-account fallback
+	Account  *AccountConfig  `toml:"account,omitempty"` // legacy single-account fallback
 
 	// StoreSentDraftsInSendingAccount controls where Sent/Drafts are stored when
 	// multiple SMTP identities are configured. Default false: always use the
@@ -714,8 +714,8 @@ func (c *Config) ActiveAccounts() []AccountConfig {
 	if len(c.Accounts) > 0 {
 		return c.Accounts
 	}
-	if c.Account.User != "" {
-		return []AccountConfig{c.Account}
+	if c.Account != nil && c.Account.User != "" {
+		return []AccountConfig{*c.Account}
 	}
 	return nil
 }
@@ -932,6 +932,9 @@ func Load(path string) (*Config, error) {
 	if _, err := toml.DecodeFile(path, cfg); err != nil {
 		return nil, fmt.Errorf("parse config %s: %w", path, err)
 	}
+	if cfg.Account == nil {
+		cfg.Account = &AccountConfig{}
+	}
 
 	cfg.Screener.ScreenedIn = expandPath(cfg.Screener.ScreenedIn)
 	cfg.Screener.ScreenedOut = expandPath(cfg.Screener.ScreenedOut)
@@ -994,7 +997,7 @@ func Load(path string) (*Config, error) {
 
 // validate checks config values for common mistakes.
 func (cfg *Config) validate() error {
-	if len(cfg.Accounts) == 0 && cfg.Account.IMAP == "" {
+	if len(cfg.Accounts) == 0 && (cfg.Account == nil || cfg.Account.IMAP == "") {
 		return fmt.Errorf("no accounts configured — add at least one [[accounts]] section")
 	}
 	for i, a := range cfg.Accounts {
@@ -1045,7 +1048,7 @@ func (cfg *Config) validate() error {
 		}
 	}
 	// Validate legacy single-account fields if used
-	if cfg.Account.IMAP != "" {
+	if cfg.Account != nil && cfg.Account.IMAP != "" {
 		if err := validateHostPort(cfg.Account.IMAP, "account", "imap"); err != nil {
 			return err
 		}
