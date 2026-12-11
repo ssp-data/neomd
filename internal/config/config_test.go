@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BurntSushi/toml"
 	"github.com/sspaeti/neomd/internal/keyring"
 	zalandokeyring "github.com/zalando/go-keyring"
 )
@@ -1163,5 +1164,60 @@ alternative_emails = ["inquiries@example.com", "*@example.org"]
 	}
 	if cfg.MatchesAlternative("hello@example.org") {
 		t.Error("root-level list must not include account-level entries")
+	}
+}
+
+func TestWriteDefault_NoLegacyAccountTable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := writeDefault(path, defaults()); err != nil {
+		t.Fatalf("writeDefault() error: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read error: %v", err)
+	}
+	text := string(data)
+	for _, bad := range []string{"[account]", "[account."} {
+		if strings.Contains(text, bad) {
+			t.Errorf("default config contains legacy %q table:\n%s", bad, text)
+		}
+	}
+	if !strings.Contains(text, "[[accounts]]") {
+		t.Errorf("default config is missing [[accounts]]:\n%s", text)
+	}
+}
+
+func TestWriteDefault_RoundTripsThroughLoad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := writeDefault(path, defaults()); err != nil {
+		t.Fatalf("writeDefault() error: %v", err)
+	}
+	var got Config
+	if _, err := toml.DecodeFile(path, &got); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	if len(got.Accounts) != 1 || got.Accounts[0].Name != "Personal" {
+		t.Errorf("Accounts = %+v, want one account named Personal", got.Accounts)
+	}
+	if got.Account != nil {
+		t.Errorf("legacy Account = %+v, want nil", got.Account)
+	}
+}
+
+func TestActiveAccounts_LegacyAccountBlock(t *testing.T) {
+	var cfg Config
+	content := "[account]\nname = \"Old\"\nuser = \"me@example.com\"\n"
+	if _, err := toml.Decode(content, &cfg); err != nil {
+		t.Fatalf("decode error: %v", err)
+	}
+	got := cfg.ActiveAccounts()
+	if len(got) != 1 || got[0].Name != "Old" || got[0].User != "me@example.com" {
+		t.Errorf("ActiveAccounts() = %+v, want the legacy account", got)
+	}
+}
+
+func TestActiveAccounts_NilLegacyAccount(t *testing.T) {
+	if got := (&Config{}).ActiveAccounts(); got != nil {
+		t.Errorf("ActiveAccounts() = %+v, want nil", got)
 	}
 }

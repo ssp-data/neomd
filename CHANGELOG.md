@@ -1,5 +1,11 @@
 # Changelog
 
+# 2026-12-11
+
+- **Fix: the generated default config no longer contains a stray empty `[account]` block** — `writeDefault` encodes the whole `Config`, and the legacy single-account field was emitted as an all-empty `[account]` table below the `[[accounts]]` example (`omitempty` does not help on a non-comparable struct with the pinned TOML library). The legacy field is now a pointer (`Config.Account *AccountConfig`, `omitempty`), nil in the defaults and normalised to an empty value in `Load`, so existing `[account]` configs keep working. Fixes #33. Where: `internal/config/config.go`.
+
+- Tests: `TestWriteDefault_NoLegacyAccountTable`, `TestWriteDefault_RoundTripsThroughLoad`, `TestActiveAccounts_LegacyAccountBlock`, `TestActiveAccounts_NilLegacyAccount` (`internal/config/config_test.go`).
+
 # 2026-12-08
 
 - **ToScreen is grouped by the address the mail was sent to** — with 10+ addresses forwarded into one unified inbox, screening needs to show *which* address a stranger wrote to (inquiries, main, an old address). ToScreen now shows one collapsible section per recipient address, `▾ inquiries@example.com (3)`, most important first. Group = the first of your own addresses in `To`/`Cc` (account `from`, `alternative_emails`, `[[senders]]`, root `alternative_emails`, `*@domain` patterns included), else the first `To` address (provider-only forwards get their own group), else `other`. Default order is config order, then the remaining addresses alphabetically, then `other`; `[screener.groups] order = [...]` puts the listed groups on top. Groups always start expanded; `za` (vim fold) on a header or any email in it, or `enter`/`l` on a header, collapses/expands that group for the session. Header rows are a separate list item type, so `I`/`O`/`F`/`P`, `enter` and marks never act on them, the cursor starts on the first email (not a header) and after screening lands on the next remaining email, and folding a group drops the marks of its hidden emails so `x`/`I`/`O` elsewhere never act on them. Where: `internal/ui/recipient_groups.go`, `internal/ui/inbox.go` (`setGroupedEmails`, `groupHeaderItem`), `internal/ui/model.go` (`groupedView`, `toggleSelectedGroup`, `nearestEmailRow`), `internal/config/config.go` (`ScreenerGroupsConfig`, `MyAddressPatterns`, `MatchesAddrPattern`). Docs: Screener → "ToScreen is grouped by recipient address".
