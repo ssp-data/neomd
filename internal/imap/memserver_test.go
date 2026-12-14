@@ -404,3 +404,37 @@ func TestMem_FetchMoreHeaders_SkipsLoadedAndPicksNewestRemaining(t *testing.T) {
 		t.Errorf("after all loaded: %v, %v; want empty", uidsOf(rest), err)
 	}
 }
+
+func TestMem_MoveMessages_BatchMapsDestUIDs(t *testing.T) {
+	cli, user := startMemIMAP(t)
+	for i := 1; i <= 5; i++ {
+		seedMessage(t, user, "INBOX", "m"+strconv.Itoa(i), false)
+	}
+	dests, err := cli.MoveMessages(context.Background(), "INBOX", []uint32{2, 4, 5}, "Archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(dests) != "map[2:1 4:2 5:3]" {
+		t.Errorf("dests = %v, want map[2:1 4:2 5:3] (COPYUID pairing)", dests)
+	}
+	src, _ := cli.FetchHeaders(context.Background(), "INBOX", 200)
+	if fmt.Sprint(uidsOf(src)) != "[3 1]" {
+		t.Errorf("source after batch move = %v, want [3 1]", uidsOf(src))
+	}
+	dst, _ := cli.FetchHeaders(context.Background(), "Archive", 200)
+	var subjects []string
+	for _, e := range dst {
+		subjects = append(subjects, e.Subject)
+	}
+	if fmt.Sprint(subjects) != "[m5 m4 m2]" {
+		t.Errorf("dest subjects = %v, want [m5 m4 m2]", subjects)
+	}
+}
+
+func TestMem_MoveMessages_EmptyIsNoop(t *testing.T) {
+	cli, _ := startMemIMAP(t)
+	dests, err := cli.MoveMessages(context.Background(), "INBOX", nil, "Archive")
+	if err != nil || len(dests) != 0 {
+		t.Errorf("empty move = %v, %v; want empty map, nil", dests, err)
+	}
+}

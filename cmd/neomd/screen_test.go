@@ -58,12 +58,16 @@ func (f *fakeScreenIMAP) FetchHeadersByUID(_ context.Context, folder string, uid
 	return out, nil
 }
 
-func (f *fakeScreenIMAP) MoveMessage(_ context.Context, src string, uid uint32, dst string) (uint32, error) {
+func (f *fakeScreenIMAP) MoveMessages(_ context.Context, src string, uids []uint32, dst string) (map[uint32]uint32, error) {
+	dests := make(map[uint32]uint32, len(uids))
 	if f.moveErr != nil {
-		return 0, f.moveErr
+		return dests, f.moveErr
 	}
-	f.moves = append(f.moves, move{src, uid, dst})
-	return uid, nil
+	for _, uid := range uids {
+		f.moves = append(f.moves, move{src, uid, dst})
+		dests[uid] = uid
+	}
+	return dests, nil
 }
 
 func TestParseScreenArgs(t *testing.T) {

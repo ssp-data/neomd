@@ -602,6 +602,47 @@ func autoScreenPlan(moves []autoScreenMove) []screenMove {
 	return plan
 }
 
+// moveGroup is every planned MOVE sharing one source and destination, sent
+// as a single batched UID MOVE instead of one round trip per message.
+type moveGroup struct {
+	src, dst string
+	uids     []uint32
+}
+
+// groupMoves buckets plan by (src, dst) in first-seen order. Moves with no
+// destination, or whose destination is their own folder, are dropped.
+func groupMoves(plan []screenMove) []moveGroup {
+	var groups []moveGroup
+	idx := make(map[[2]string]int)
+	for _, mv := range plan {
+		if mv.dst == "" || mv.dst == mv.src {
+			continue
+		}
+		k := [2]string{mv.src, mv.dst}
+		i, ok := idx[k]
+		if !ok {
+			i = len(groups)
+			idx[k] = i
+			groups = append(groups, moveGroup{src: mv.src, dst: mv.dst})
+		}
+		groups[i].uids = append(groups[i].uids, mv.uid)
+	}
+	return groups
+}
+
+// reverseGroup is the batch that undoes g, addressed by the destination UIDs
+// in dests (as MoveMessages returned them). UIDs of g that dests lacks either
+// did not move (a failed MOVE) or moved without a reported UID.
+func reverseGroup(g moveGroup, dests map[uint32]uint32) moveGroup {
+	u := moveGroup{src: g.dst, dst: g.src}
+	for _, uid := range g.uids {
+		if d, ok := dests[uid]; ok && d != 0 {
+			u.uids = append(u.uids, d)
+		}
+	}
+	return u
+}
+
 // removalKey names one row removed optimistically whose MOVE is still in
 // flight: account + source folder + UID.
 type removalKey struct {
@@ -2306,31 +2347,49 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 				return batchDoneMsg{err: err}
 			}
 		}
-		var undos []undoMove
+		plan := make([]screenMove, len(expandedOps))
 		for i, o := range expandedOps {
-			if o.dst != "" && o.dst != o.srcFolder {
-				destUID, err := m.imapCli().MoveMessage(nil, o.srcFolder, o.uid, o.dst)
-				if err != nil {
-					var rollbackErrs []string
-					for j := len(undos) - 1; j >= 0; j-- {
-						u := undos[j]
-						if _, undoErr := m.imapCli().MoveMessage(nil, u.toFolder, u.uid, u.fromFolder); undoErr != nil {
-							rollbackErrs = append(rollbackErrs, fmt.Sprintf("%s:%d→%s (%v)", u.toFolder, u.uid, u.fromFolder, undoErr))
-						}
+			plan[i] = screenMove{uid: o.uid, src: o.srcFolder, dst: o.dst}
+		}
+		// undoGroups holds each completed batch reversed: dst → src, by the
+		// UIDs the server reported in dst.
+		var undoGroups []moveGroup
+		lost := 0 // moved, but the server reported no dest UID to move back
+		moved := 0
+		for _, g := range groupMoves(plan) {
+			dests, err := m.imapCli().MoveMessages(nil, g.src, g.uids, g.dst)
+			if err != nil {
+				// Earlier chunks of this group may have moved: roll them back too.
+				undoGroups = append(undoGroups, reverseGroup(g, dests))
+				var rollbackErrs []string
+				for j := len(undoGroups) - 1; j >= 0; j-- {
+					u := undoGroups[j]
+					if _, undoErr := m.imapCli().MoveMessages(nil, u.src, u.uids, u.dst); undoErr != nil {
+						rollbackErrs = append(rollbackErrs, fmt.Sprintf("%d message(s) %s→%s (%v)", len(u.uids), u.src, u.dst, undoErr))
 					}
-					if restoreErr := sc.Restore(snapshot, touched...); restoreErr != nil {
-						rollbackErrs = append(rollbackErrs, "screener restore: "+restoreErr.Error())
-					}
-					if len(rollbackErrs) > 0 {
-						return batchDoneMsg{err: fmt.Errorf("stopped after %d/%d: %w (rollback failed: %s)", i, len(expandedOps), err, strings.Join(rollbackErrs, "; "))}
-					}
-					return batchDoneMsg{err: fmt.Errorf("stopped after %d/%d: %w", i, len(expandedOps), err)}
 				}
-				undos = append(undos, undoMove{uid: destUID, fromFolder: o.srcFolder, toFolder: o.dst})
+				if lost > 0 {
+					rollbackErrs = append(rollbackErrs, fmt.Sprintf("%d message(s) moved without a reported UID, left in place", lost))
+				}
+				if restoreErr := sc.Restore(snapshot, touched...); restoreErr != nil {
+					rollbackErrs = append(rollbackErrs, "screener restore: "+restoreErr.Error())
+				}
+				if len(rollbackErrs) > 0 {
+					return batchDoneMsg{err: fmt.Errorf("stopped after %d/%d: %w (rollback failed: %s)", moved, len(expandedOps), err, strings.Join(rollbackErrs, "; "))}
+				}
+				return batchDoneMsg{err: fmt.Errorf("stopped after %d/%d: %w", moved, len(expandedOps), err)}
 			}
+			u := reverseGroup(g, dests)
+			lost += len(g.uids) - len(u.uids)
+			undoGroups = append(undoGroups, u)
+			moved += len(g.uids)
 			if bp != nil {
-				bp.moved.Add(1)
+				bp.moved.Add(int64(len(g.uids)))
 			}
+		}
+		if bp != nil {
+			// ops already in their destination count as done, as before.
+			bp.moved.Add(int64(len(expandedOps) - moved))
 		}
 		return batchDoneMsg{}
 	}
@@ -2810,11 +2869,11 @@ func (m Model) bgExecAutoScreenCmd(moves []autoScreenMove) tea.Cmd {
 	total := len(plan)
 	return func() tea.Msg {
 		moved := 0
-		for _, mv := range plan {
-			if _, err := m.bgImapCli().MoveMessage(nil, mv.src, mv.uid, mv.dst); err != nil {
+		for _, g := range groupMoves(plan) {
+			if _, err := m.bgImapCli().MoveMessages(nil, g.src, g.uids, g.dst); err != nil {
 				break
 			}
-			moved++
+			moved += len(g.uids)
 		}
 		return bgScreenDoneMsg{moved: moved, total: total}
 	}
@@ -2825,12 +2884,14 @@ func (m Model) execAutoScreenCmd(moves []autoScreenMove) tea.Cmd {
 	bp := m.bulkProgress
 	plan := autoScreenPlan(moves) // by value: never read mv.email in the goroutine
 	return func() tea.Msg {
-		for i, mv := range plan {
-			if _, err := m.imapCli().MoveMessage(nil, mv.src, mv.uid, mv.dst); err != nil {
-				return autoScreenDoneMsg{moved: i, err: err}
+		moved := 0
+		for _, g := range groupMoves(plan) {
+			if _, err := m.imapCli().MoveMessages(nil, g.src, g.uids, g.dst); err != nil {
+				return autoScreenDoneMsg{moved: moved, err: err}
 			}
+			moved += len(g.uids)
 			if bp != nil {
-				bp.moved.Add(1)
+				bp.moved.Add(int64(len(g.uids)))
 			}
 		}
 		return autoScreenDoneMsg{moved: len(plan)}
