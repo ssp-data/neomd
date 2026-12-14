@@ -405,8 +405,18 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   `TestAutoScreen_ErrorDoesNotLoop`.
 - **Screener destinations may never be Trash** — refuses to run otherwise. Test:
   `TestValidateScreenerSafetyRejectsTrashDestination`.
+- **Screening moves are batched, one UID MOVE per (source, destination)** — `S`/`:screen`,
+  auto-screen (load and background sync), `I`/`O`/`F`/`P`/`$`, the daemon and
+  `neomd screen` all go through `imap.Client.MoveMessages` (chunked at `moveChunk`
+  UIDs), never a per-message `MoveMessage` loop: on Gmail every MOVE is a round trip,
+  so a loop made screening linear in the number of mails. Destination UIDs come only
+  from COPYUID (never guessed), and rollback moves each completed group back by those
+  UIDs. Tests: `TestMem_MoveMessages_BatchMapsDestUIDs`, `TestGroupMoves_BucketsBySrcDstInOrder`,
+  `TestReverseGroup_UsesReportedDestUIDsOnly`.
 - **ToScreen sender-level classify** — acting on one unmarked message applies to all
-  queued mail from that sender.
+  queued mail from that sender. The server narrows ToScreen with `SearchUIDsFrom`
+  (`UID SEARCH FROM`, a substring match), so the exact sender comparison after it must
+  stay. Test: `TestRunScreen_SearchesServerSideAndFiltersSubstringHits`.
 - **Lists are line-based with `#` comments** (full-line and inline); daemon only reads
   lists and moves mail, never writes classifications.
 - **External classify goes through `neomd screen`** (`cmd/neomd/screen.go`) — the CLI

@@ -620,15 +620,30 @@ func newestUIDsByInternalDate(conn *imapclient.Client, uids []imap.UID, n int) (
 // SearchUIDs returns all UIDs in folder without fetching any headers.
 // Very fast — a single IMAP UID SEARCH ALL command regardless of mailbox size.
 func (c *Client) SearchUIDs(ctx context.Context, folder string) ([]uint32, error) {
+	defer trace(time.Now(), "SearchUIDs %s", folder)
+	return c.searchUIDs(ctx, folder, &imap.SearchCriteria{})
+}
+
+// SearchUIDsFrom returns the UIDs in folder whose From header contains addr,
+// letting the server filter instead of fetching every header to match
+// locally. IMAP SEARCH FROM is a substring match, so callers must still
+// check each result's sender exactly.
+func (c *Client) SearchUIDsFrom(ctx context.Context, folder, addr string) ([]uint32, error) {
+	defer trace(time.Now(), "SearchUIDsFrom %s %s", folder, addr)
+	return c.searchUIDs(ctx, folder, &imap.SearchCriteria{
+		Header: []imap.SearchCriteriaHeaderField{{Key: "From", Value: addr}},
+	})
+}
+
+func (c *Client) searchUIDs(ctx context.Context, folder string, criteria *imap.SearchCriteria) ([]uint32, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	defer trace(time.Now(), "SearchUIDs %s", folder)
 	var uids []uint32
 	err := c.withConnRetry(ctx, func(conn *imapclient.Client) error {
 		uids = nil // reset on retry
 		sel := c.beginSelect(conn, folder)
-		srch := conn.UIDSearch(&imap.SearchCriteria{}, nil)
+		srch := conn.UIDSearch(criteria, nil)
 		if err := c.endSelect(sel, folder); err != nil {
 			_, _ = srch.Wait() // drain the pipelined response
 			return err
@@ -1233,23 +1248,48 @@ func (c *Client) FetchRaw(ctx context.Context, folder string, uid uint32) ([]byt
 // servers). Returns 0 as destUID if the server does not report UIDPLUS (undo then skips the move)
 // COPYUID data. Callers that need the dest UID for undo should capture it.
 func (c *Client) MoveMessage(ctx context.Context, src string, uid uint32, dst string) (destUID uint32, err error) {
+	dests, err := c.MoveMessages(ctx, src, []uint32{uid}, dst)
+	return dests[uid], err
+}
+
+// moveChunk caps the UIDs sent in one UID MOVE so the command line stays
+// well under server limits even when the UIDs are scattered (no ranges).
+const moveChunk = 500
+
+// MoveMessages moves every uid from src to dst with one UID MOVE per
+// moveChunk UIDs, instead of one round trip per message. The returned map
+// pairs each source UID with its new UID in dst when the server reports it
+// (UIDPLUS COPYUID); UIDs it did not report are absent, never guessed — undo
+// must not move an unrelated message that happens to carry that UID.
+//
+// On error, chunks before the failing one have been moved; their UIDs are in
+// the returned map when the server reported them.
+func (c *Client) MoveMessages(ctx context.Context, src string, uids []uint32, dst string) (map[uint32]uint32, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	defer trace(time.Now(), "MoveMessage %s uid=%d -> %s", src, uid, dst)
-	// destUID stays 0 unless the server reports the new UID (UIDPLUS COPYUID).
-	// Guessing "same UID" would let undo move an unrelated message that happens
-	// to carry that UID in the destination folder.
-	err = c.withConn(ctx, func(conn *imapclient.Client) error {
+	dests := make(map[uint32]uint32, len(uids))
+	if len(uids) == 0 {
+		return dests, nil
+	}
+	defer trace(time.Now(), "MoveMessages %s count=%d -> %s", src, len(uids), dst)
+	err := c.withConn(ctx, func(conn *imapclient.Client) error {
 		if err := c.selectMailbox(src); err != nil {
 			return err
 		}
-		var uidSet imap.UIDSet
-		uidSet.AddNum(imap.UID(uid))
-		data, moveErr := conn.Move(uidSet, dst).Wait()
-		if moveErr != nil {
-			var imapErr *imap.Error
-			if errors.As(moveErr, &imapErr) && imapErr.Code == imap.ResponseCodeTryCreate {
+		for start := 0; start < len(uids); start += moveChunk {
+			end := min(start+moveChunk, len(uids))
+			chunk := uids[start:end]
+			var uidSet imap.UIDSet
+			for _, uid := range chunk {
+				uidSet.AddNum(imap.UID(uid))
+			}
+			data, moveErr := conn.Move(uidSet, dst).Wait()
+			if moveErr != nil {
+				var imapErr *imap.Error
+				if !errors.As(moveErr, &imapErr) || imapErr.Code != imap.ResponseCodeTryCreate {
+					return fmt.Errorf("MOVE %d message(s) → %s: %w", len(chunk), dst, moveErr)
+				}
 				if cerr := conn.Create(dst, nil).Wait(); cerr != nil {
 					return fmt.Errorf("CREATE %s: %w", dst, cerr)
 				}
@@ -1261,31 +1301,31 @@ func (c *Client) MoveMessage(ctx context.Context, src string, uid uint32, dst st
 				var err2 error
 				data, err2 = conn.Move(uidSet, dst).Wait()
 				if err2 != nil {
-					return fmt.Errorf("MOVE %d → %s (after CREATE): %w", uid, dst, err2)
-				}
-			} else {
-				return fmt.Errorf("MOVE %d → %s: %w", uid, dst, moveErr)
-			}
-		}
-		// Extract destination UID from UIDPLUS COPYUID response when available.
-		if data != nil && data.DestUIDs != nil {
-			if us, ok := data.DestUIDs.(imap.UIDSet); ok {
-				if nums, ok2 := us.Nums(); ok2 && len(nums) > 0 {
-					destUID = uint32(nums[0])
+					return fmt.Errorf("MOVE %d message(s) → %s (after CREATE): %w", len(chunk), dst, err2)
 				}
 			}
+			// COPYUID lists source and destination UIDs in matching order.
+			if data != nil {
+				srcSet, ok1 := data.SourceUIDs.(imap.UIDSet)
+				dstSet, ok2 := data.DestUIDs.(imap.UIDSet)
+				srcNums, ok3 := srcSet.Nums()
+				dstNums, ok4 := dstSet.Nums()
+				if ok1 && ok2 && ok3 && ok4 && len(srcNums) == len(dstNums) {
+					for i := range srcNums {
+						dests[uint32(srcNums[i])] = uint32(dstNums[i])
+					}
+				}
+			}
+			// The source mailbox stays selected after MOVE (RFC 9051 §6.4.8);
+			// later operations are UID-addressed, so no re-SELECT is needed.
+			audit("MOVE %s uids=%v -> %s", src, chunk, dst)
 		}
-		// The source mailbox stays selected after MOVE (RFC 9051 §6.4.8); the
-		// server's untagged EXPUNGE responses are consumed by go-imap and every
-		// later operation is UID-addressed, so no re-SELECT is needed. Clearing
-		// the cache here cost one extra round trip per MOVE.
-		audit("MOVE %s uid=%d -> %s destUID=%d", src, uid, dst, destUID)
 		return nil
 	})
 	if err != nil {
-		audit("MOVE-FAILED %s uid=%d -> %s err=%v", src, uid, dst, err)
+		audit("MOVE-FAILED %s count=%d -> %s err=%v", src, len(uids), dst, err)
 	}
-	return destUID, err
+	return dests, err
 }
 
 // EnsureFolders creates and subscribes any folders in the list that do not

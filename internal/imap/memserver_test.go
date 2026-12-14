@@ -404,3 +404,59 @@ func TestMem_FetchMoreHeaders_SkipsLoadedAndPicksNewestRemaining(t *testing.T) {
 		t.Errorf("after all loaded: %v, %v; want empty", uidsOf(rest), err)
 	}
 }
+
+func TestMem_MoveMessages_BatchMapsDestUIDs(t *testing.T) {
+	cli, user := startMemIMAP(t)
+	for i := 1; i <= 5; i++ {
+		seedMessage(t, user, "INBOX", "m"+strconv.Itoa(i), false)
+	}
+	dests, err := cli.MoveMessages(context.Background(), "INBOX", []uint32{2, 4, 5}, "Archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(dests) != "map[2:1 4:2 5:3]" {
+		t.Errorf("dests = %v, want map[2:1 4:2 5:3] (COPYUID pairing)", dests)
+	}
+	src, _ := cli.FetchHeaders(context.Background(), "INBOX", 200)
+	if fmt.Sprint(uidsOf(src)) != "[3 1]" {
+		t.Errorf("source after batch move = %v, want [3 1]", uidsOf(src))
+	}
+	dst, _ := cli.FetchHeaders(context.Background(), "Archive", 200)
+	var subjects []string
+	for _, e := range dst {
+		subjects = append(subjects, e.Subject)
+	}
+	if fmt.Sprint(subjects) != "[m5 m4 m2]" {
+		t.Errorf("dest subjects = %v, want [m5 m4 m2]", subjects)
+	}
+}
+
+func TestMem_MoveMessages_EmptyIsNoop(t *testing.T) {
+	cli, _ := startMemIMAP(t)
+	dests, err := cli.MoveMessages(context.Background(), "INBOX", nil, "Archive")
+	if err != nil || len(dests) != 0 {
+		t.Errorf("empty move = %v, %v; want empty map, nil", dests, err)
+	}
+}
+
+func TestMem_SearchUIDsFrom_FiltersOnServer(t *testing.T) {
+	cli, user := startMemIMAP(t)
+	for i, from := range []string{"Jane <jane@example.com>", "bob@example.com", "jane@example.com"} {
+		raw := []byte("From: " + from + "\r\nTo: u@example.com\r\nSubject: s" + strconv.Itoa(i) +
+			"\r\nDate: Mon, 01 Sep 2026 10:00:00 +0000\r\n\r\nbody\r\n")
+		if _, err := user.Append("INBOX", memLiteral{bytes.NewReader(raw), int64(len(raw))}, &goimap.AppendOptions{Time: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uids, err := cli.SearchUIDsFrom(context.Background(), "INBOX", "jane@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(uids) != "[1 3]" {
+		t.Errorf("SearchUIDsFrom = %v, want [1 3]", uids)
+	}
+	all, err := cli.SearchUIDs(context.Background(), "INBOX")
+	if err != nil || fmt.Sprint(all) != "[1 2 3]" {
+		t.Errorf("SearchUIDs after = %v, %v; want [1 2 3]", all, err)
+	}
+}

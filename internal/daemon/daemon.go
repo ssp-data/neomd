@@ -578,38 +578,43 @@ func (d *Daemon) screenInbox(ctx context.Context) error {
 
 	d.logger.Info("emails to screen", "count", len(moves))
 
-	// Execute moves
+	// Execute moves: one batched UID MOVE per destination folder rather
+	// than one round trip per message.
+	if err := ctx.Err(); err != nil {
+		d.logger.Warn("screening interrupted", "moved", 0, "total", len(moves))
+		return err
+	}
+	var dstOrder []string
+	byDst := make(map[string][]uint32)
+	for _, mv := range moves {
+		if _, ok := byDst[mv.Dst]; !ok {
+			dstOrder = append(dstOrder, mv.Dst)
+		}
+		byDst[mv.Dst] = append(byDst[mv.Dst], mv.Email.UID)
+	}
 	movedCount := 0
-	for i, mv := range moves {
-		uid := mv.Email.UID
-		from := mv.Email.From
-		subject := mv.Email.Subject
-		dst := mv.Dst
-
+	for _, dst := range dstOrder {
+		uids := byDst[dst]
 		if err := ctx.Err(); err != nil {
 			d.logger.Warn("screening interrupted", "moved", movedCount, "total", len(moves))
 			return err
 		}
-
-		_, err := d.imapCli.MoveMessage(ctx, inboxFolder, uid, dst)
-		if err != nil {
-			d.logger.Error("failed to move email",
-				"index", i+1,
-				"uid", uid,
-				"from", from,
-				"subject", subject,
+		if _, err := d.imapCli.MoveMessages(ctx, inboxFolder, uids, dst); err != nil {
+			d.logger.Error("failed to move emails",
+				"count", len(uids),
 				"dst", dst,
 				"error", err)
 			continue
 		}
-
-		movedCount++
-		d.logger.Info("screened email",
-			"index", i+1,
-			"total", len(moves),
-			"from", from,
-			"subject", subject,
-			"dst", dst)
+		movedCount += len(uids)
+		for _, mv := range moves {
+			if mv.Dst == dst {
+				d.logger.Info("screened email",
+					"from", mv.Email.From,
+					"subject", mv.Email.Subject,
+					"dst", dst)
+			}
+		}
 	}
 
 	d.logger.Info("screening complete", "moved", movedCount, "total", len(moves))

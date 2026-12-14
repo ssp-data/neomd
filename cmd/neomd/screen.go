@@ -43,8 +43,9 @@ type screenerOps interface {
 // screenIMAP is the slice of *imap.Client that runScreen needs.
 type screenIMAP interface {
 	SearchUIDs(ctx context.Context, folder string) ([]uint32, error)
+	SearchUIDsFrom(ctx context.Context, folder, addr string) ([]uint32, error)
 	FetchHeadersByUID(ctx context.Context, folder string, uids []uint32) ([]goIMAP.Email, error)
-	MoveMessage(ctx context.Context, src string, uid uint32, dst string) (uint32, error)
+	MoveMessages(ctx context.Context, src string, uids []uint32, dst string) (map[uint32]uint32, error)
 }
 
 func parseScreenArgs(args []string) (screenOpts, error) {
@@ -109,11 +110,18 @@ func runScreen(ctx context.Context, folders config.FoldersConfig, sc screenerOps
 
 	// Sender-level move: every queued ToScreen message from this sender.
 	sender := screenSenderAddr(opts.from)
-	uids, err := cli.SearchUIDs(ctx, folders.ToScreen)
+	// The server narrows ToScreen to this sender (SEARCH FROM is a substring
+	// match; the exact screenSenderAddr check below filters the hits).
+	var uids []uint32
+	if sender != "" {
+		uids, err = cli.SearchUIDsFrom(ctx, folders.ToScreen, sender)
+	} else {
+		uids, err = cli.SearchUIDs(ctx, folders.ToScreen)
+	}
 	if err != nil {
 		return writeScreenJSON(w, screenOutput{Error: fmt.Sprintf("search %s: %v", folders.ToScreen, err)})
 	}
-	moved := 0
+	var matched []uint32
 	for start := 0; start < len(uids); start += 200 {
 		end := start + 200
 		if end > len(uids) {
@@ -121,19 +129,20 @@ func runScreen(ctx context.Context, folders config.FoldersConfig, sc screenerOps
 		}
 		batch, err := cli.FetchHeadersByUID(ctx, folders.ToScreen, uids[start:end])
 		if err != nil {
-			return writeScreenJSON(w, screenOutput{Moved: moved, Error: fmt.Sprintf("fetch %s: %v", folders.ToScreen, err)})
+			return writeScreenJSON(w, screenOutput{Error: fmt.Sprintf("fetch %s: %v", folders.ToScreen, err)})
 		}
 		for _, e := range batch {
 			if screenSenderAddr(e.From) != sender {
 				continue
 			}
-			if _, err := cli.MoveMessage(ctx, folders.ToScreen, e.UID, dst); err != nil {
-				return writeScreenJSON(w, screenOutput{Moved: moved, Error: fmt.Sprintf("move uid %d → %s: %v", e.UID, dst, err)})
-			}
-			moved++
+			matched = append(matched, e.UID)
 		}
 	}
-	return writeScreenJSON(w, screenOutput{OK: true, Action: opts.action, From: opts.from, Moved: moved})
+	// One batched UID MOVE for the whole sender, not one per message.
+	if _, err := cli.MoveMessages(ctx, folders.ToScreen, matched, dst); err != nil {
+		return writeScreenJSON(w, screenOutput{Error: fmt.Sprintf("move %d message(s) → %s: %v", len(matched), dst, err)})
+	}
+	return writeScreenJSON(w, screenOutput{OK: true, Action: opts.action, From: opts.from, Moved: len(matched)})
 }
 
 // writeScreenJSON always exits 0: errors are reported inside the JSON payload.
