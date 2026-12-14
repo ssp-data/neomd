@@ -358,6 +358,12 @@ func (d *Daemon) oooClientFor(acct config.AccountConfig) *imap.Client {
 		TLS:         useTLS,
 		STARTTLS:    useSTARTTLS,
 		TLSCertFile: acct.TLSCertFile,
+		Folders: imap.FolderNames{
+			Trash:  d.cfg.Folders.Trash,
+			Sent:   d.cfg.Folders.Sent,
+			Drafts: d.cfg.Folders.Drafts,
+			Spam:   d.cfg.Folders.Spam,
+		},
 	})
 	d.oooClients[strings.ToLower(acct.User)] = c
 	return c

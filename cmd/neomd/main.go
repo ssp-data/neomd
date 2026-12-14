@@ -82,6 +82,14 @@ func main() {
 			TLS:         useTLS,
 			STARTTLS:    useSTARTTLS,
 			TLSCertFile: acc.TLSCertFile,
+			// Roles so the client can redirect names this account does not use
+			// (Удаленные/[Gmail]/Корзина/…) onto the mailboxes that carry them.
+			Folders: goIMAP.FolderNames{
+				Trash:  cfg.Folders.Trash,
+				Sent:   cfg.Folders.Sent,
+				Drafts: cfg.Folders.Drafts,
+				Spam:   cfg.Folders.Spam,
+			},
 		}
 		if acc.IsOAuth2() {
 			if acc.OAuth2ClientID == "" {

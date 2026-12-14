@@ -156,6 +156,7 @@ var HelpSections = []HelpSection{
 		{":delete-all  / :da", "permanently delete ALL emails in current folder (y/n)"},
 		{":empty-trash  / :et", "permanently delete ALL emails in Trash (y/n)"},
 		{":create-folders  / :cf", "create missing IMAP folders from config (safe, idempotent)"},
+		{":folders  / :fld", "show folder names redirected by the server's role attributes (e.g. Корзина→Удаленные)"},
 		{":go-spam  / :spam", "open Spam folder (its tab if in tab_order, else off-tab)"},
 		{":debug  / :dbg", "diagnostic report — IMAP ping, config, folders, state (saved to /tmp/neomd/debug.log)"},
 		{":notify-test  / :nt", "fire a single test desktop notification using the current [notifications] config"},
