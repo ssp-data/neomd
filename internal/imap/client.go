@@ -83,6 +83,10 @@ type Config struct {
 	STARTTLS    bool                   // STARTTLS upgrade (port 143)
 	TLSCertFile string                 // optional PEM CA/cert for self-signed local bridges
 	TokenSource func() (string, error) // The token is used instead of the password for OAuth2 Accounts
+	// Folders names the roles whose mailbox spelling varies by provider; it lets
+	// the client redirect a configured name onto the mailbox that declares the
+	// role (folders.go). Empty means "no redirect, use names as configured".
+	Folders FolderNames
 }
 
 // Client wraps an IMAP connection with reconnection management.
@@ -98,6 +102,13 @@ type Client struct {
 	// unknown; hierDelimKnown avoids repeating the LIST probe.
 	hierDelim      rune
 	hierDelimKnown bool
+	// folderAliases redirects configured folder names onto the mailboxes this
+	// account really has (folders.go); folderNotes records roles that could not
+	// be resolved. Guarded by folderMu: written by bindFolders during connect,
+	// read by every folder-taking operation and by the UI's status line.
+	folderMu      sync.RWMutex
+	folderAliases map[string]string
+	folderNotes   map[string]string
 }
 
 // New creates a new IMAP client (does not connect yet).
@@ -214,6 +225,9 @@ func (c *Client) connect(_ context.Context) error {
 	}
 	c.conn = conn
 	c.selectedMailbox = ""
+	// Learn which mailbox plays which role on this account before any folder is
+	// touched (folders.go). One extra LIST per connection.
+	c.bindFolders(conn)
 	return nil
 }
 
@@ -305,6 +319,7 @@ func (c *Client) withConnRetryable(ctx context.Context, fn func(*imapclient.Clie
 }
 
 func (c *Client) selectMailbox(mailbox string) error {
+	mailbox = c.mailboxFor(mailbox)
 	if c.selectedMailbox == mailbox {
 		return nil
 	}
@@ -320,6 +335,7 @@ func (c *Client) selectMailbox(mailbox string) error {
 // selection, so the caller can pipeline its first command behind it (RFC
 // 9051 §5.5). Returns nil when no SELECT was needed.
 func (c *Client) beginSelect(conn *imapclient.Client, folder string) *imapclient.SelectCommand {
+	folder = c.mailboxFor(folder)
 	if c.selectedMailbox == folder {
 		return nil
 	}
@@ -333,6 +349,9 @@ func (c *Client) endSelect(cmd *imapclient.SelectCommand, folder string) error {
 	if cmd == nil {
 		return nil
 	}
+	// mailboxFor is idempotent, so this records the same spelling beginSelect
+	// used — otherwise the cache would hold a name no SELECT ever targeted.
+	folder = c.mailboxFor(folder)
 	if _, err := cmd.Wait(); err != nil {
 		c.selectedMailbox = ""
 		return fmt.Errorf("SELECT %q: %w", folder, err)
@@ -670,7 +689,7 @@ func (c *Client) FetchUnseenCounts(ctx context.Context, folders map[string]strin
 		}
 		cmds := make([]inflight, 0, len(folders))
 		for label, mailbox := range folders {
-			cmds = append(cmds, inflight{label, conn.Status(mailbox, &imap.StatusOptions{NumUnseen: true})})
+			cmds = append(cmds, inflight{label, conn.Status(c.mailboxFor(mailbox), &imap.StatusOptions{NumUnseen: true})})
 		}
 		var netErr error
 		for _, f := range cmds {
@@ -1241,6 +1260,7 @@ func (c *Client) MoveMessage(ctx context.Context, src string, uid uint32, dst st
 	// Guessing "same UID" would let undo move an unrelated message that happens
 	// to carry that UID in the destination folder.
 	err = c.withConn(ctx, func(conn *imapclient.Client) error {
+		dst = c.mailboxFor(dst) // before any SELECT/CREATE on it
 		if err := c.selectMailbox(src); err != nil {
 			return err
 		}
@@ -1301,6 +1321,10 @@ func (c *Client) EnsureFolders(ctx context.Context, folders []string) ([]string,
 			if folder == "" {
 				continue
 			}
+			// Create under the mailbox this server actually uses for the role, so
+			// `:create-folders` cannot leave a dummy "Корзина" next to a real
+			// "Удаленные" (folders.go).
+			folder = c.mailboxFor(folder)
 			err := conn.Create(folder, nil).Wait()
 			if err != nil {
 				var imapErr *imap.Error
@@ -1442,7 +1466,7 @@ func (c *Client) SaveSent(ctx context.Context, folder string, raw []byte) error 
 			Flags: []imap.Flag{imap.FlagSeen},
 			Time:  time.Now(),
 		}
-		cmd := conn.Append(folder, int64(len(raw)), opts)
+		cmd := conn.Append(c.mailboxFor(folder), int64(len(raw)), opts)
 		if _, err := cmd.Write(raw); err != nil {
 			return fmt.Errorf("APPEND write: %w", err)
 		}
@@ -1467,7 +1491,7 @@ func (c *Client) SaveDraft(ctx context.Context, folder string, raw []byte) error
 			Flags: []imap.Flag{imap.FlagDraft, imap.FlagSeen},
 			Time:  time.Now(),
 		}
-		cmd := conn.Append(folder, int64(len(raw)), opts)
+		cmd := conn.Append(c.mailboxFor(folder), int64(len(raw)), opts)
 		if _, err := cmd.Write(raw); err != nil {
 			return fmt.Errorf("APPEND write: %w", err)
 		}
