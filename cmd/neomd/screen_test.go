@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	goIMAP "github.com/sspaeti/neomd/internal/imap"
@@ -34,12 +35,27 @@ type fakeScreenIMAP struct {
 	toScreen []goIMAP.Email
 	moves    []move
 	moveErr  error
+	// searchedFrom records SearchUIDsFrom addresses, to prove the
+	// server-side filter was used.
+	searchedFrom []string
 }
 
 func (f *fakeScreenIMAP) SearchUIDs(_ context.Context, folder string) ([]uint32, error) {
 	uids := make([]uint32, 0, len(f.toScreen))
 	for _, e := range f.toScreen {
 		if e.Folder == folder {
+			uids = append(uids, e.UID)
+		}
+	}
+	return uids, nil
+}
+
+// SearchUIDsFrom mimics IMAP SEARCH FROM: a case-insensitive substring match.
+func (f *fakeScreenIMAP) SearchUIDsFrom(_ context.Context, folder, addr string) ([]uint32, error) {
+	f.searchedFrom = append(f.searchedFrom, addr)
+	var uids []uint32
+	for _, e := range f.toScreen {
+		if e.Folder == folder && strings.Contains(strings.ToLower(e.From), strings.ToLower(addr)) {
 			uids = append(uids, e.UID)
 		}
 	}
@@ -222,5 +238,25 @@ func TestRunScreen_RefusesTrashDestination(t *testing.T) {
 	json.Unmarshal(buf.Bytes(), &out)
 	if out.OK {
 		t.Error("ok = true, want false for Trash destination")
+	}
+}
+
+func TestRunScreen_SearchesServerSideAndFiltersSubstringHits(t *testing.T) {
+	sc := &fakeScreener{}
+	emails := append(screenTestEmails(),
+		goIMAP.Email{UID: 4, From: "notjane@example.com", Folder: "ToScreen"}) // SEARCH FROM substring hit
+	cli := &fakeScreenIMAP{toScreen: emails}
+	var buf bytes.Buffer
+	runScreen(context.Background(), testFolders(), sc, cli,
+		[]string{"--from", "Jane <jane@example.com>", "--action", "in"}, &buf)
+	if strings.Join(cli.searchedFrom, ",") != "jane@example.com" {
+		t.Errorf("searchedFrom = %v, want [jane@example.com]", cli.searchedFrom)
+	}
+	var uids []uint32
+	for _, m := range cli.moves {
+		uids = append(uids, m.uid)
+	}
+	if len(uids) != 2 || uids[0] != 1 || uids[1] != 3 {
+		t.Errorf("moved uids = %v, want [1 3] (uid 4 is notjane@, a substring hit)", uids)
 	}
 }

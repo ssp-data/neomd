@@ -2282,7 +2282,15 @@ func (m Model) batchScreenerCmd(emails []imap.Email, action string) tea.Cmd {
 		expandedOps := ops
 		if len(emails) == 1 && len(m.markedUIDs) == 0 && emails[0].Folder == cfg.Folders.ToScreen {
 			sender := normalizedSender(emails[0].From)
-			uids, err := m.imapCli().SearchUIDs(nil, cfg.Folders.ToScreen)
+			// Let the server narrow ToScreen to this sender; the exact
+			// normalizedSender match below still filters the substring hits.
+			var uids []uint32
+			var err error
+			if sender != "" {
+				uids, err = m.imapCli().SearchUIDsFrom(nil, cfg.Folders.ToScreen, sender)
+			} else {
+				uids, err = m.imapCli().SearchUIDs(nil, cfg.Folders.ToScreen)
+			}
 			if err != nil {
 				return batchDoneMsg{err: err}
 			}

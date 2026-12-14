@@ -438,3 +438,25 @@ func TestMem_MoveMessages_EmptyIsNoop(t *testing.T) {
 		t.Errorf("empty move = %v, %v; want empty map, nil", dests, err)
 	}
 }
+
+func TestMem_SearchUIDsFrom_FiltersOnServer(t *testing.T) {
+	cli, user := startMemIMAP(t)
+	for i, from := range []string{"Jane <jane@example.com>", "bob@example.com", "jane@example.com"} {
+		raw := []byte("From: " + from + "\r\nTo: u@example.com\r\nSubject: s" + strconv.Itoa(i) +
+			"\r\nDate: Mon, 01 Sep 2026 10:00:00 +0000\r\n\r\nbody\r\n")
+		if _, err := user.Append("INBOX", memLiteral{bytes.NewReader(raw), int64(len(raw))}, &goimap.AppendOptions{Time: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	uids, err := cli.SearchUIDsFrom(context.Background(), "INBOX", "jane@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(uids) != "[1 3]" {
+		t.Errorf("SearchUIDsFrom = %v, want [1 3]", uids)
+	}
+	all, err := cli.SearchUIDs(context.Background(), "INBOX")
+	if err != nil || fmt.Sprint(all) != "[1 2 3]" {
+		t.Errorf("SearchUIDs after = %v, %v; want [1 2 3]", all, err)
+	}
+}

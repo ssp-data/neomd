@@ -43,6 +43,7 @@ type screenerOps interface {
 // screenIMAP is the slice of *imap.Client that runScreen needs.
 type screenIMAP interface {
 	SearchUIDs(ctx context.Context, folder string) ([]uint32, error)
+	SearchUIDsFrom(ctx context.Context, folder, addr string) ([]uint32, error)
 	FetchHeadersByUID(ctx context.Context, folder string, uids []uint32) ([]goIMAP.Email, error)
 	MoveMessages(ctx context.Context, src string, uids []uint32, dst string) (map[uint32]uint32, error)
 }
@@ -109,7 +110,14 @@ func runScreen(ctx context.Context, folders config.FoldersConfig, sc screenerOps
 
 	// Sender-level move: every queued ToScreen message from this sender.
 	sender := screenSenderAddr(opts.from)
-	uids, err := cli.SearchUIDs(ctx, folders.ToScreen)
+	// The server narrows ToScreen to this sender (SEARCH FROM is a substring
+	// match; the exact screenSenderAddr check below filters the hits).
+	var uids []uint32
+	if sender != "" {
+		uids, err = cli.SearchUIDsFrom(ctx, folders.ToScreen, sender)
+	} else {
+		uids, err = cli.SearchUIDs(ctx, folders.ToScreen)
+	}
 	if err != nil {
 		return writeScreenJSON(w, screenOutput{Error: fmt.Sprintf("search %s: %v", folders.ToScreen, err)})
 	}

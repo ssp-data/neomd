@@ -620,15 +620,30 @@ func newestUIDsByInternalDate(conn *imapclient.Client, uids []imap.UID, n int) (
 // SearchUIDs returns all UIDs in folder without fetching any headers.
 // Very fast — a single IMAP UID SEARCH ALL command regardless of mailbox size.
 func (c *Client) SearchUIDs(ctx context.Context, folder string) ([]uint32, error) {
+	defer trace(time.Now(), "SearchUIDs %s", folder)
+	return c.searchUIDs(ctx, folder, &imap.SearchCriteria{})
+}
+
+// SearchUIDsFrom returns the UIDs in folder whose From header contains addr,
+// letting the server filter instead of fetching every header to match
+// locally. IMAP SEARCH FROM is a substring match, so callers must still
+// check each result's sender exactly.
+func (c *Client) SearchUIDsFrom(ctx context.Context, folder, addr string) ([]uint32, error) {
+	defer trace(time.Now(), "SearchUIDsFrom %s %s", folder, addr)
+	return c.searchUIDs(ctx, folder, &imap.SearchCriteria{
+		Header: []imap.SearchCriteriaHeaderField{{Key: "From", Value: addr}},
+	})
+}
+
+func (c *Client) searchUIDs(ctx context.Context, folder string, criteria *imap.SearchCriteria) ([]uint32, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	defer trace(time.Now(), "SearchUIDs %s", folder)
 	var uids []uint32
 	err := c.withConnRetry(ctx, func(conn *imapclient.Client) error {
 		uids = nil // reset on retry
 		sel := c.beginSelect(conn, folder)
-		srch := conn.UIDSearch(&imap.SearchCriteria{}, nil)
+		srch := conn.UIDSearch(criteria, nil)
 		if err := c.endSelect(sel, folder); err != nil {
 			_, _ = srch.Wait() // drain the pipelined response
 			return err

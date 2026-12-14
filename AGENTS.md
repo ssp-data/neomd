@@ -414,7 +414,9 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   UIDs. Tests: `TestMem_MoveMessages_BatchMapsDestUIDs`, `TestGroupMoves_BucketsBySrcDstInOrder`,
   `TestReverseGroup_UsesReportedDestUIDsOnly`.
 - **ToScreen sender-level classify** — acting on one unmarked message applies to all
-  queued mail from that sender.
+  queued mail from that sender. The server narrows ToScreen with `SearchUIDsFrom`
+  (`UID SEARCH FROM`, a substring match), so the exact sender comparison after it must
+  stay. Test: `TestRunScreen_SearchesServerSideAndFiltersSubstringHits`.
 - **Lists are line-based with `#` comments** (full-line and inline); daemon only reads
   lists and moves mail, never writes classifications.
 - **External classify goes through `neomd screen`** (`cmd/neomd/screen.go`) — the CLI
