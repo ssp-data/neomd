@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -164,6 +165,35 @@ func init() {
 			run: func(m *Model) (tea.Model, tea.Cmd) {
 				m.loading = true
 				return m, tea.Batch(m.spinner.Tick, m.ensureFoldersCmd())
+			},
+		},
+		{
+			name:    "folders",
+			aliases: []string{"fld"},
+			desc:    "show which configured folder names this account reads under another mailbox (server roles)",
+			run: func(m *Model) (tea.Model, tea.Cmd) {
+				cli := m.imapCli()
+				if cli == nil {
+					m.status = "folders: no IMAP connection for this account"
+					m.isError = true
+					return m, nil
+				}
+				aliases, unresolved := cli.FolderAliases()
+				if len(aliases) == 0 && len(unresolved) == 0 {
+					m.status = "folders: every configured name exists on " + m.activeAccountKey()
+					return m, nil
+				}
+				parts := make([]string, 0, len(aliases)+len(unresolved))
+				for from, to := range aliases {
+					parts = append(parts, from+"→"+to)
+				}
+				for from := range unresolved {
+					parts = append(parts, from+"?(не найдено)")
+				}
+				sort.Strings(parts)
+				m.status = "folders " + strings.Join(parts, " ")
+				m.isError = len(unresolved) > 0
+				return m, nil
 			},
 		},
 		{

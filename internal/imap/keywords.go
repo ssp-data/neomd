@@ -59,12 +59,12 @@ func (c *Client) KeywordProbe(ctx context.Context, folder string, uid uint32, ke
 	err := c.withConn(ctx, func(conn *imapclient.Client) error {
 		// Always a fresh SELECT: the response carries the PERMANENTFLAGS this
 		// probe exists to inspect, even when the mailbox is already selected.
-		data, err := conn.Select(folder, nil).Wait()
+		data, err := conn.Select(c.mailboxFor(folder), nil).Wait()
 		if err != nil {
 			c.selectedMailbox = "" // a failed SELECT leaves no mailbox selected
 			return fmt.Errorf("SELECT %q: %w", folder, err)
 		}
-		c.selectedMailbox = folder
+		c.selectedMailbox = c.mailboxFor(folder)
 		res.PermanentFlags = flagsToStrings(data.PermanentFlags)
 		for _, f := range data.PermanentFlags {
 			if f == imap.FlagWildcard {
