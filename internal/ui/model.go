@@ -5531,8 +5531,12 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	switch key {
-	case "q", "esc", "h":
+	// Keymap dispatch (reader context): same resolution rules as the
+	// inbox — unbound keys (viewport scrolls) fall through to the
+	// bubbles viewport below.
+	action, _ := m.keymapOr().Match(CtxReader, key)
+	switch {
+	case action == actGoBack:
 		m.state = stateInbox
 		m.readerPending = ""
 		// Clear mark-as-read timer state when exiting reader
@@ -5543,38 +5547,38 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.applyFilter()
 		}
 		return m, nil
-	case "e":
+	case action == actOpenEditor:
 		return m.openInNeovim()
-	case "E":
+	case action == actContinueDraft:
 		return m.continueDraft()
-	case "o":
+	case action == actOpenW3m:
 		return m.openInW3m()
-	case "O":
+	case action == actOpenBrowser:
 		return m.openInBrowser()
-	case "ctrl+o":
+	case action == actOpenWebVersion:
 		return m.openWebVersion()
-	case "r":
+	case action == actReply:
 		if m.openEmail != nil {
 			return m.launchReplyCmd()
 		}
-	case "R":
+	case action == actReload:
 		m.imapCli().ResetMailboxSelection() // force fresh SELECT to see new messages
 		m.loading = true
 		m.refreshing = false
 		return m, tea.Batch(m.spinner.Tick, m.fetchFolderCmd(m.activeFolder()))
-	case "ctrl+r":
+	case action == actReplyAll:
 		if m.openEmail != nil {
 			return m.launchReplyAllCmd()
 		}
-	case "ctrl+e":
+	case action == actReact:
 		if m.openEmail != nil {
 			return m.enterReactionMode(m.openEmail)
 		}
-	case "f":
+	case action == actForward:
 		if m.openEmail != nil {
 			return m.launchForwardCmd()
 		}
-	case "T":
+	case action == actThread:
 		if m.openEmail != nil {
 			m.loading = true
 			m.state = stateInbox
@@ -5583,7 +5587,7 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.markAsReadFolder = ""
 			return m, tea.Batch(m.spinner.Tick, m.fetchConversationCmd(m.openEmail))
 		}
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+	case action == actAttachmentOpen:
 		idx := int(msg.String()[0] - '1') // 0-based
 		if idx < len(m.openAttachments) {
 			if a := m.openAttachments[idx]; attachmentOnServer(a) {
@@ -5593,7 +5597,7 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.downloadOpenAttachmentCmd(m.openAttachments[idx])
 		}
-	case " ":
+	case key == " ":
 		m.readerPending = " "
 		var hints []string
 		if len(m.openLinks) > 10 {
@@ -5604,13 +5608,13 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		hints = append(hints, "h headers", "u unsubscribe", "d download .eml", "n note", "b add sender to notify.txt", "B add @domain to notify.txt")
 		m.status = "space: " + strings.Join(hints, "  ·  ")
 		return m, nil
-	case "g":
+	case key == "g":
 		m.readerPending = "g"
 		return m, nil
-	case "G":
+	case key == "G":
 		m.reader.GotoBottom()
 		return m, nil
-	case "D":
+	case key == "D":
 		m.readerPending = "D"
 		m.status = "domain screen:  Di in (@domain → screened_in)  Do out (@domain → screened_out)  (esc to cancel)"
 		return m, nil
@@ -6574,8 +6578,12 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		_, sigBody := markHTMLSignaturePosition(ps.body)
 		return m, tea.Batch(m.spinner.Tick, m.sendEmailCmd(smtpAcct, from, ps.to, ps.cc, ps.bcc, ps.subject, sigBody, attachments, includeHTMLSig, replyUID, replyFolder, ps.replyToAccount, ps.inReplyTo, ps.references))
 	}
-	switch msg.String() {
-	case "ctrl+f":
+
+	// Keymap dispatch (pre-send context): the send key itself is checked
+	// above (configurable via [ui].send_key).
+	action, _ := m.keymapOr().Match(CtxPresend, msg.String())
+	switch {
+	case action == actCycleFrom:
 		froms := m.presendFroms()
 		if ps.invalidFrom != "" {
 			// Clear unrecognized From back to a valid configured identity.
@@ -6598,14 +6606,14 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.presendFromI = (m.presendFromI + 1) % len(froms)
 		return m, nil
-	case "a":
+	case action == actAttach:
 		return m.launchAttachPickerCmd()
-	case "D":
+	case action == actRemoveAttachment:
 		if len(m.attachments) > 0 {
 			m.attachments = m.attachments[:len(m.attachments)-1]
 		}
 		return m, nil
-	case "e":
+	case action == actEditBody:
 		// Re-open the editor with the current body for further edits
 		// (preserving any invalid From or malformed header lines to fix).
 		m.state = stateCompose
@@ -6618,10 +6626,10 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.compose.extraVisible = true
 		}
 		return m.launchEditorContentCmd(m.presendPrelude(ps)+ps.body, ps.to, ps.cc, ps.bcc, ps.subject)
-	case "s":
+	case action == actSpellCheck:
 		// Open in nvim with spell checking, cursor on first error.
 		return m.launchSpellCheckCmd(ps)
-	case "i":
+	case action == actAiHandoff:
 		// AI handoff: prompt for a one-line instruction, then spawn
 		// [ai].command. Empty input → interactive mode (no {prompt}
 		// substitution); a typed instruction (e.g. "fix grammar") gets
@@ -6638,7 +6646,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.aiPromptInput = ti
 		m.aiPromptActive = true
 		return m, nil
-	case "d":
+	case action == actSaveDraft:
 		// Save to Drafts without sending. Block if malformed `# [neomd:...`
 		// header lines exist so their text cannot be silently dropped on save.
 		if len(ps.invalidHeaders) > 0 {
@@ -6647,7 +6655,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.saveDraftCmd(m.presendIMAPClient(), m.presendFrom(), ps.to, ps.cc, ps.bcc, ps.subject, ps.body, m.attachments)
-	case "l":
+	case action == actSendLater:
 		// Send later: prompt for a delivery time. The message is queued in
 		// the Scheduled folder and delivered by the headless daemon.
 		if v := m.validatePendingSend(ps); v.HasErrors() {
@@ -6667,7 +6675,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.sendLaterInput = ti
 		m.sendLaterActive = true
 		return m, nil
-	case "ctrl+b":
+	case action == actToggleCcBcc:
 		// Toggle CC/BCC fields — show input prompts to add/edit them.
 		m.compose.extraVisible = !m.compose.extraVisible
 		if m.compose.extraVisible {
@@ -6683,12 +6691,12 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.state = stateCompose
 		}
 		return m, nil
-	case "x":
+	case action == actDiscard:
 		m.beginDiscardConfirm()
 		return m, nil
-	case "p":
+	case action == actPreview:
 		return m.previewInBrowser()
-	case "esc":
+	case action == actDiscard:
 		m.beginDiscardConfirm()
 		return m, nil
 	}
