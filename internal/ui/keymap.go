@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/sspaeti/neomd/internal/config"
 )
 
 // ── Keybinding registry ──────────────────────────────────────────────
@@ -33,6 +35,123 @@ const (
 )
 
 // Action is one reboundable UI action.
+// Action names — the stable identifiers the dispatch switches on.
+// The registry below and the [keys.<context>] TOML block both use them.
+const (
+	actAcceptOrNextField = "accept_or_next_field"
+	actAiHandoff = "ai_handoff"
+	actArchive = "archive"
+	actAttach = "attach"
+	actAttachPicker = "attach_picker"
+	actAttachmentOpen = "attachment_open"
+	actCancel = "cancel"
+	actCollapseGroup = "collapse_group"
+	actCommandLine = "command_line"
+	actCompose = "compose"
+	actContinueDraft = "continue_draft"
+	actCycleFrom = "cycle_from"
+	actCycleSuggestion = "cycle_suggestion"
+	actDelete = "delete"
+	actDeleteForever = "delete_forever"
+	actDiscard = "discard"
+	actDownloadEml = "download_eml"
+	actEditBody = "edit_body"
+	actFilter = "filter"
+	actForward = "forward"
+	actGoBack = "go_back"
+	actGoBottom = "go_bottom"
+	actGoTop = "go_top"
+	actGotoArchive = "goto_archive"
+	actGotoDrafts = "goto_drafts"
+	actGotoEverything = "goto_everything"
+	actGotoFeed = "goto_feed"
+	actGotoInbox = "goto_inbox"
+	actGotoPapertrail = "goto_papertrail"
+	actGotoScheduled = "goto_scheduled"
+	actGotoScreenedout = "goto_screenedout"
+	actGotoSent = "goto_sent"
+	actGotoSomeday = "goto_someday"
+	actGotoSpam = "goto_spam"
+	actGotoToscreen = "goto_toscreen"
+	actGotoTrash = "goto_trash"
+	actGotoWaiting = "goto_waiting"
+	actGotoWork = "goto_work"
+	actHelp = "help"
+	actImapSearch = "imap_search"
+	actLinkOpen = "link_open"
+	actLinkOpen2digit = "link_open_2digit"
+	actMark = "mark"
+	actMarkAllRead = "mark_all_read"
+	actMoveArchive = "move_archive"
+	actMoveDown = "move_down"
+	actMoveFeed = "move_feed"
+	actMoveInbox = "move_inbox"
+	actMovePapertrail = "move_papertrail"
+	actMoveScheduled = "move_scheduled"
+	actMoveScreenedout = "move_screenedout"
+	actMoveSent = "move_sent"
+	actMoveSomeday = "move_someday"
+	actMoveToscreen = "move_toscreen"
+	actMoveTrash = "move_trash"
+	actMoveUp = "move_up"
+	actMoveWaiting = "move_waiting"
+	actMoveWork = "move_work"
+	actMoveWorkMove = "move_work_move"
+	actNextFolder = "next_folder"
+	actNextUnread = "next_unread"
+	actNotifyDomain = "notify_domain"
+	actNotifySender = "notify_sender"
+	actOpenBrowser = "open_browser"
+	actOpenEditor = "open_editor"
+	actOpenEmail = "open_email"
+	actOpenW3m = "open_w3m"
+	actOpenWebVersion = "open_web_version"
+	actPageDown = "page_down"
+	actPageUp = "page_up"
+	actPrevFolder = "prev_folder"
+	actPreview = "preview"
+	actQuit = "quit"
+	actReact = "react"
+	actReload = "reload"
+	actRemoveAttachment = "remove_attachment"
+	actReply = "reply"
+	actReplyAll = "reply_all"
+	actRsvpAccept = "rsvp_accept"
+	actRsvpDecline = "rsvp_decline"
+	actRsvpOpen = "rsvp_open"
+	actRsvpTentative = "rsvp_tentative"
+	actSaveDraft = "save_draft"
+	actScreenApprove = "screen_approve"
+	actScreenApproveDomain = "screen_approve_domain"
+	actScreenBlock = "screen_block"
+	actScreenBlockDomain = "screen_block_domain"
+	actScreenDryRun = "screen_dry_run"
+	actScreenFeed = "screen_feed"
+	actScreenPapertrail = "screen_papertrail"
+	actScreenSpam = "screen_spam"
+	actSend = "send"
+	actSendLater = "send_later"
+	actSenderView = "sender_view"
+	actShowHeaders = "show_headers"
+	actSortDateNewest = "sort_date_newest"
+	actSortDateOldest = "sort_date_oldest"
+	actSortFromAsc = "sort_from_asc"
+	actSortFromDesc = "sort_from_desc"
+	actSortSizeAsc = "sort_size_asc"
+	actSortSizeDesc = "sort_size_desc"
+	actSortSubjectAsc = "sort_subject_asc"
+	actSortSubjectDesc = "sort_subject_desc"
+	actSpellCheck = "spell_check"
+	actSwitchAccount = "switch_account"
+	actTabByNumber = "tab_by_number"
+	actThread = "thread"
+	actToggleCcBcc = "toggle_cc_bcc"
+	actToggleRead = "toggle_read"
+	actToggleUnreadOnly = "toggle_unread_only"
+	actUndo = "undo"
+	actUnsubscribe = "unsubscribe"
+)
+
 type Action struct {
 	Context Context
 	Name    string
@@ -108,9 +227,19 @@ var defaultActions = []Action{
 	{CtxInbox, "forward", []string{"f"}, "forward email"},
 	{CtxInbox, "thread", []string{"T"}, "show full conversation thread across folders"},
 	{CtxInbox, "sender_view", []string{"ctrl+v"}, "show all emails from this sender, across all folders"},
+	{CtxInbox, "command_line", []string{":"}, "open the : command line (tab completes)"},
 	{CtxInbox, "compose", []string{"c"}, "compose new email"},
 	{CtxInbox, "filter", []string{"/"}, "filter loaded emails (From + Subject, in-memory)"},
 	{CtxInbox, "toggle_unread_only", []string{"Z"}, "toggle unread-only view (zoomed out/zero inbox)"},
+	{CtxInbox, "sort_date_newest", []string{",m"}, "sort by date, newest first"},
+	{CtxInbox, "sort_date_oldest", []string{",M"}, "sort by date, oldest first"},
+	{CtxInbox, "sort_from_asc", []string{",a"}, "sort by from, A→Z"},
+	{CtxInbox, "sort_from_desc", []string{",A"}, "sort by from, Z→A"},
+	{CtxInbox, "sort_size_asc", []string{",s"}, "sort by size, smallest first"},
+	{CtxInbox, "sort_size_desc", []string{",S"}, "sort by size, largest first"},
+	{CtxInbox, "sort_subject_asc", []string{",n"}, "sort by subject, A→Z"},
+	{CtxInbox, "sort_subject_desc", []string{",N"}, "sort by subject, Z→A"},
+
 	{CtxInbox, "switch_account", []string{"ctrl+a"}, "switch account (if multiple configured)"},
 	{CtxInbox, "help", []string{"?"}, "toggle help overlay (type to filter)"},
 	{CtxInbox, "quit", []string{"q", "ctrl+c"}, "quit neomd"},
@@ -119,7 +248,7 @@ var defaultActions = []Action{
 	// NOTE: the merged-row variant of open ("enter / l / T on ≡ merged row")
 	//       is dispatch logic inside inbox.open_email, not its own action.
 	{CtxReader, "go_back", []string{"esc", "h", "q"}, "back to inbox"},
-	{CtxReader, "attachment_open", []string{"1-9"}, "download attachment N to ~/Downloads and open with xdg-open"},
+	{CtxReader, "attachment_open", []string{"1", "2", "3", "4", "5", "6", "7", "8", "9"}, "download attachment N to ~/Downloads and open with xdg-open"},
 	{CtxReader, "link_open", []string{"space+1-0"}, "open link 1-10 in $BROWSER (0 = 10th link)"},
 	{CtxReader, "link_open_2digit", []string{"space+l11-99"}, "open link 11-99 in $BROWSER (e.g. space+l26 for [26])"},
 	{CtxReader, "open_editor", []string{"e"}, "open in $EDITOR read-only — search, copy, vim motions"},
@@ -132,6 +261,8 @@ var defaultActions = []Action{
 	{CtxReader, "react", []string{"ctrl+e"}, "react with emoji"},
 	{CtxReader, "forward", []string{"f"}, "forward email"},
 	{CtxReader, "thread", []string{"T"}, "show full conversation thread across folders"},
+	{CtxReader, "screen_approve_domain", []string{"Di"}, "approve whole DOMAIN → @domain.tld appended to screened_in.txt (y/n)"},
+	{CtxReader, "screen_block_domain", []string{"Do"}, "block whole DOMAIN → @domain.tld appended to screened_out.txt (y/n)"},
 	{CtxReader, "show_headers", []string{"space+h"}, "show key mail headers — press again for all headers, again to return"},
 	{CtxReader, "unsubscribe", []string{"space+u"}, "unsubscribe — List-Unsubscribe https link opens in $BROWSER, mailto: prefills a compose"},
 	{CtxReader, "download_eml", []string{"space+d"}, "download raw email source (.eml) to ~/Downloads"},
@@ -146,6 +277,7 @@ var defaultActions = []Action{
 	{CtxCompose, "accept_or_next_field", []string{"tab"}, "accept autocomplete suggestion or next field"},
 	{CtxCompose, "cycle_suggestion", []string{"ctrl+n", "ctrl+p"}, "cycle through address suggestions"},
 	{CtxCompose, "open_editor", []string{"enter"}, "open $EDITOR with a .md temp file (on Subject)"},
+	{CtxCompose, "attach_picker", []string{"ctrl+t"}, "attach file inline (yazi picker)"},
 	{CtxCompose, "cancel", []string{"esc"}, "cancel"},
 
 	// ── pre-send ─────────────────────────────────────────────────────
@@ -156,6 +288,7 @@ var defaultActions = []Action{
 	{CtxPresend, "save_draft", []string{"d"}, "save to Drafts folder (IMAP APPEND with \\Draft flag)"},
 	{CtxPresend, "send_later", []string{"l"}, "send later — queue in Scheduled folder (+2h, 17:30, tomorrow 09:00, …); the headless daemon delivers it"},
 	{CtxPresend, "spell_check", []string{"s"}, "spell check — open in nvim with spell on, jump to first error"},
+	{CtxPresend, "discard", []string{"esc", "x"}, "back to compose — the pre-send state is kept, only the review is left"},
 	{CtxPresend, "preview", []string{"p"}, "preview email in $BROWSER (images rendered, same as recipient sees)"},
 	{CtxPresend, "edit_body", []string{"e"}, "re-open editor to edit body"},
 	{CtxPresend, "ai_handoff", []string{"i"}, "AI handoff — write draft to temp file, spawn [ai].command (default `claude`; quit the tool to return to neomd, edits round-trip back)"},
@@ -178,6 +311,7 @@ var defaultChords = []chordPrefix{
 	{Key: " ", Label: "leader", Menu: "leader:  1-9 folder tab  / IMAP search  c contacts  S scan spy pixels  t tags  n note  w welcome  (esc to cancel)"},
 	{Key: "M", Label: "move to", Menu: "move to:  Mi inbox  Ma archive  Mf feed  Mp papertrail  Mt trash  Mo screened-out  Mw waiting  Mc scheduled  Mm someday"},
 	{Key: "D", Label: "domain screen", Menu: "domain screen:  Di in (@domain → screened_in)  Do out (@domain → screened_out)  (esc to cancel)"},
+	{Key: "z", Label: "fold", Menu: "fold:  za toggle group  (esc to cancel)"},
 	{Key: ",", Label: "sort", Menu: "sort:  ,m date↓  ,M date↑  ,a from A-Z  ,A from Z-A  ,s size↑  ,S size↓  ,n subject A-Z  ,N subject Z-A"},
 }
 
@@ -187,6 +321,19 @@ var defaultChords = []chordPrefix{
 type Keymap struct {
 	byKey    map[Context]map[string]string
 	byAction map[Context]map[string][]string
+}
+
+// keyOverrides converts the config's string-keyed [keys.<context>] tables
+// into Context-keyed override maps for ResolveKeymap.
+func keyOverrides(cfg *config.Config) map[Context]map[string][]string {
+	if cfg == nil || cfg.Keys.Contexts == nil {
+		return nil
+	}
+	out := make(map[Context]map[string][]string, len(cfg.Keys.Contexts))
+	for ctx, actions := range cfg.Keys.Contexts {
+		out[Context(ctx)] = actions
+	}
+	return out
 }
 
 // DefaultKeymap returns the built-in bindings, byte-for-byte the behavior
@@ -295,6 +442,17 @@ func appendUnique(list []string, s string) []string {
 func (k *Keymap) Match(ctx Context, key string) (string, bool) {
 	action, ok := k.byKey[ctx][key]
 	return action, ok
+}
+
+// keymapOr returns the model's resolved keymap, falling back to the
+// built-in defaults for hand-built models (tests construct Model literals
+// without New(); before the [keys] feature the bindings were hardcoded,
+// so nil means the defaults, not "nothing bound").
+func (m Model) keymapOr() *Keymap {
+	if m.keys != nil {
+		return m.keys
+	}
+	return DefaultKeymap()
 }
 
 // KeysFor returns the resolved bindings of one action (help overlay).
