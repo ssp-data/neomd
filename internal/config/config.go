@@ -753,6 +753,11 @@ type Config struct {
 	// Notes configures private per-email notes ([notes] in config.toml).
 	Notes NotesConfig `toml:"notes"`
 
+	// Keys carries the user's [keys.<context>] keybinding overrides (see
+	// internal/config/keys.go and internal/ui/keymap.go). Filled by Load()
+	// via the raw-table pass; not a TOML field of its own.
+	Keys KeysConfig `toml:"-"`
+
 	// OOO configures out-of-office auto-replies, processed by the headless
 	// daemon (--headless) only. Replies go solely to screened-in senders,
 	// once per sender per OOO period.
@@ -1056,6 +1061,7 @@ func Load(path string) (*Config, error) {
 	cfg.TagsDir = filepath.Join(filepath.Dir(path), "tags")
 	cfg.NotesDir = filepath.Join(filepath.Dir(path), "notes")
 	cfg.Tags.Rules = parseTagRules(path)
+	cfg.Keys.Contexts = parseKeysConfig(path)
 	if override, err := LoadOOOOverride(cfg.OOOFile); err != nil {
 		return nil, err
 	} else if override != nil {
