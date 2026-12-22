@@ -5138,14 +5138,13 @@ func (m Model) groupedView() bool {
 }
 
 // handleChord dispatches two-key sequences (g<x>, M<x>, space<x>).
+// handleChord dispatches two-key sequences (g<x>, M<x>, space<x>, D<x>,
+// ,<x>, z<x>). The composed prefix+key resolves through the Keymap (the
+// registry binds the combined forms: "gi", "Ma", ",m", "Di", "za", …);
+// the space leader keeps its literal dispatch — its openers are not
+// keymap actions yet.
 func (m Model) handleChord(prefix, key string) (tea.Model, tea.Cmd) {
-	switch prefix {
-	case "z":
-		if key == "a" {
-			return m, m.toggleSelectedGroup()
-		}
-		return m, nil
-	case " ": // leader key — digit jumps to folder tab (1-based)
+	if prefix == " " {
 		if key == "/" {
 			m.imapSearchActive = true
 			m.imapSearchText = ""
@@ -5192,135 +5191,150 @@ func (m Model) handleChord(prefix, key string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "g":
-		if key == "g" { // gg = top of list
-			m.inbox.Select(0)
-			return m, nil
-		}
-		if key == "S" { // gS — go to Spam (virtual folder unless it is a tab)
-			return m.openVirtualFolder("Spam")
-		}
-		if key == "d" { // gd — go to Drafts (virtual folder unless it is a tab)
-			return m.openVirtualFolder("Drafts")
-		}
-		if key == "e" { // ge — Everything: latest emails across all folders
-			m.loading = true
-			return m, tea.Batch(m.spinner.Tick, m.fetchEverythingCmd())
-		}
-		folderMap := map[string]string{
-			"i": "Inbox",
-			"f": "Feed",
-			"p": "PaperTrail",
-			"t": "Trash",
-			"s": "Sent",
-			"k": "ToScreen",
-			"a": "Archive",
-			"w": "Waiting",
-			"b": "Work",
-			"c": "Scheduled",
-			"m": "Someday",
-			"o": "ScreenedOut",
-		}
-		if name, ok := folderMap[key]; ok {
-			for i, f := range m.folders {
-				if f == name {
-					if i == m.activeFolderI && m.offTabFolder == "" {
-						return m, nil
-					}
-					m.activeFolderI = i
-					m.leaveSyntheticView()
-					return m, m.loadActiveFolder()
-				}
-			}
-		}
-		m.status = fmt.Sprintf("unknown: g%s", key)
+	}
 
-	case "M":
+	action, ok := m.keymapOr().Match(CtxInbox, prefix+key)
+	if !ok {
+		m.status = fmt.Sprintf("unknown: %s%s", prefix, key)
+		return m, nil
+	}
+
+	switch action {
+	case actGoTop:
+		m.inbox.Select(0)
+		return m, nil
+	case actGotoSpam:
+		return m.openVirtualFolder("Spam")
+	case actGotoDrafts:
+		return m.openVirtualFolder("Drafts")
+	case actGotoEverything:
+		m.loading = true
+		return m, tea.Batch(m.spinner.Tick, m.fetchEverythingCmd())
+	case actCollapseGroup:
+		return m, m.toggleSelectedGroup()
+	case actScreenApproveDomain, actScreenBlockDomain:
+	if key != "i" && key != "o" {
+		m.status = fmt.Sprintf("unknown: D%s  (use Di or Do)", key)
+		return m, nil
+	}
+	e := selectedEmail(m.inbox)
+	if e == nil {
+		m.status = "No email selected for domain action."
+		m.isError = true
+		return m, nil
+	}
+	entry := domainEntry(e.From)
+	if entry == "" {
+		m.status = "Selected email has no parseable domain."
+		m.isError = true
+		return m, nil
+	}
+	action := strings.ToUpper(key)
+	m.pendingDomainOp = &pendingDomainAction{entry: entry, action: action}
+	verb := "IN"
+	if action == "O" {
+		verb = "OUT"
+	}
+	m.status = fmt.Sprintf("Screen %s domain %s? (y/n) — affects every future sender at this domain", verb, entry)
+	return m, nil
+	case actSortDateNewest, actSortDateOldest, actSortFromAsc, actSortFromDesc,
+		actSortSizeAsc, actSortSizeDesc, actSortSubjectAsc, actSortSubjectDesc:
+	specs := map[string]struct {
+		field string
+		rev   bool
+	}{
+		actSortDateNewest:  {"date", true},
+		actSortDateOldest:  {"date", false},
+		actSortFromAsc:     {"from", false},
+		actSortFromDesc:    {"from", true},
+		actSortSizeAsc:     {"size", false},
+		actSortSizeDesc:    {"size", true},
+		actSortSubjectAsc:  {"subject", false},
+		actSortSubjectDesc: {"subject", true},
+	}
+	sp, ok := specs[action]
+	if !ok {
+		m.status = fmt.Sprintf("unknown: ,%s", key)
+		return m, nil
+	}
+	m.sortField, m.sortReverse = sp.field, sp.rev
+	labels := map[string]string{
+		actSortDateNewest:  "date ↓ (newest first)",
+		actSortDateOldest:  "date ↑ (oldest first)",
+		actSortFromAsc:     "from A→Z",
+		actSortFromDesc:    "from Z→A",
+		actSortSizeAsc:     "size ↑ (smallest first)",
+		actSortSizeDesc:    "size ↓ (largest first)",
+		actSortSubjectAsc:  "subject A→Z",
+		actSortSubjectDesc: "subject Z→A",
+	}
+	m.status = "Sort: " + labels[action]
+	return m, m.sortEmails()
+	case actGotoInbox, actGotoFeed, actGotoPapertrail, actGotoTrash, actGotoSent,
+		actGotoToscreen, actGotoArchive, actGotoWaiting, actGotoWork,
+		actGotoScheduled, actGotoSomeday, actGotoScreenedout:
+	folderByAction := map[string]string{
+		actGotoInbox:       "Inbox",
+		actGotoFeed:        "Feed",
+		actGotoPapertrail:  "PaperTrail",
+		actGotoTrash:       "Trash",
+		actGotoSent:        "Sent",
+		actGotoToscreen:    "ToScreen",
+		actGotoArchive:     "Archive",
+		actGotoWaiting:     "Waiting",
+		actGotoWork:        "Work",
+		actGotoScheduled:   "Scheduled",
+		actGotoSomeday:     "Someday",
+		actGotoScreenedout: "ScreenedOut",
+	}
+	name, ok := folderByAction[action]
+	if !ok {
+		m.status = fmt.Sprintf("unknown: g%s", key)
+		return m, nil
+	}
+	for i, f := range m.folders {
+		if f == name {
+			if i == m.activeFolderI && m.offTabFolder == "" {
+				return m, nil
+			}
+			m.activeFolderI = i
+			m.leaveSyntheticView()
+			return m, m.loadActiveFolder()
+		}
+	}
+	m.status = fmt.Sprintf("unknown: g%s", key)
+	return m, nil
+	case actMoveInbox, actMoveArchive, actMoveFeed, actMovePapertrail,
+		actMoveTrash, actMoveSent, actMoveScreenedout, actMoveWaiting,
+		actMoveScheduled, actMoveSomeday, actMoveToscreen, actMoveWorkMove:
 		targets := m.targetEmails()
 		if len(targets) == 0 {
 			return m, nil
 		}
-		dstMap := map[string]string{
-			"i": m.cfg.Folders.Inbox,
-			"a": m.cfg.Folders.Archive,
-			"f": m.cfg.Folders.Feed,
-			"p": m.cfg.Folders.PaperTrail,
-			"t": m.cfg.Folders.Trash,
-			"s": m.cfg.Folders.Sent,
-			"o": m.cfg.Folders.ScreenedOut,
-			"w": m.cfg.Folders.Waiting,
-			"c": m.cfg.Folders.Scheduled,
-			"m": m.cfg.Folders.Someday,
-			"k": m.cfg.Folders.ToScreen,
-		}
-		// Only add Work folder if configured
-		if m.cfg.Folders.Work != "" {
-			dstMap["b"] = m.cfg.Folders.Work
-		}
-		if dst, ok := dstMap[key]; ok {
-			m.bulkProgress = m.newBulkOp("Moving", len(targets))
-			m.status, m.isError = "Moving…", false
-			return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, dst)), m.spinner.Tick)
-		}
+	dstByAction := map[string]string{
+		actMoveInbox:       m.cfg.Folders.Inbox,
+		actMoveArchive:     m.cfg.Folders.Archive,
+		actMoveFeed:        m.cfg.Folders.Feed,
+		actMovePapertrail:  m.cfg.Folders.PaperTrail,
+		actMoveTrash:       m.cfg.Folders.Trash,
+		actMoveSent:        m.cfg.Folders.Sent,
+		actMoveScreenedout: m.cfg.Folders.ScreenedOut,
+		actMoveWaiting:     m.cfg.Folders.Waiting,
+		actMoveScheduled:   m.cfg.Folders.Scheduled,
+		actMoveSomeday:     m.cfg.Folders.Someday,
+		actMoveToscreen:    m.cfg.Folders.ToScreen,
+	}
+	if m.cfg.Folders.Work != "" {
+		dstByAction[actMoveWorkMove] = m.cfg.Folders.Work
+	}
+	dst, ok := dstByAction[action]
+	if !ok {
 		m.status = fmt.Sprintf("unknown: M%s", key)
-
-	case "D":
-		if key != "i" && key != "o" {
-			m.status = fmt.Sprintf("unknown: D%s  (use Di or Do)", key)
-			return m, nil
-		}
-		e := selectedEmail(m.inbox)
-		if e == nil {
-			m.status = "No email selected for domain action."
-			m.isError = true
-			return m, nil
-		}
-		entry := domainEntry(e.From)
-		if entry == "" {
-			m.status = "Selected email has no parseable domain."
-			m.isError = true
-			return m, nil
-		}
-		action := strings.ToUpper(key)
-		m.pendingDomainOp = &pendingDomainAction{entry: entry, action: action}
-		verb := "IN"
-		if action == "O" {
-			verb = "OUT"
-		}
-		m.status = fmt.Sprintf("Screen %s domain %s? (y/n) — affects every future sender at this domain", verb, entry)
 		return m, nil
-
-	case ",":
-		type sortSpec struct {
-			field string
-			rev   bool
-		}
-		specs := map[string]sortSpec{
-			"m": {"date", true},
-			"M": {"date", false},
-			"a": {"from", false},
-			"A": {"from", true},
-			"s": {"size", false},
-			"S": {"size", true},
-			"n": {"subject", false},
-			"N": {"subject", true},
-		}
-		if sp, ok := specs[key]; ok {
-			m.sortField, m.sortReverse = sp.field, sp.rev
-			label := map[string]string{
-				"m": "date ↓ (newest first)",
-				"M": "date ↑ (oldest first)",
-				"a": "from A→Z",
-				"A": "from Z→A",
-				"s": "size ↑ (smallest first)",
-				"S": "size ↓ (largest first)",
-				"n": "subject A→Z",
-				"N": "subject Z→A",
-			}[key]
-			m.status = "Sort: " + label
-			return m, m.sortEmails()
-		}
-		m.status = fmt.Sprintf("unknown: ,%s", key)
+	}
+	m.bulkProgress = m.newBulkOp("Moving", len(targets))
+	m.status, m.isError = "Moving…", false
+	return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, dst)), m.spinner.Tick)
 	}
 	return m, nil
 }
