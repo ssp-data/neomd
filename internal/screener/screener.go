@@ -6,6 +6,7 @@ package screener
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -66,6 +67,42 @@ type Screener struct {
 	paperTrail  map[string]bool
 	spam        map[string]bool
 	notify      map[string]bool
+	// stamps records each list file's stat at load time so Refresh can tell
+	// when another process (a second TUI, Syncthing, a manual edit) changed
+	// a list underneath this one.
+	stamps map[string]fileStamp
+}
+
+// fileStamp identifies one observed version of a list file.
+type fileStamp struct {
+	info   os.FileInfo // nil when the file did not exist
+	exists bool
+}
+
+func statStamp(path string) (fileStamp, error) {
+	info, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return fileStamp{}, nil
+	}
+	if err != nil {
+		return fileStamp{}, err
+	}
+	return fileStamp{info: info, exists: true}, nil
+}
+
+// same reports whether two stamps describe the same file version. Inode
+// (SameFile) catches Syncthing's write-temp-then-rename, which can carry
+// over the remote mtime; mtime and size catch in-place edits.
+func (a fileStamp) same(b fileStamp) bool {
+	if a.exists != b.exists {
+		return false
+	}
+	if !a.exists {
+		return true
+	}
+	return os.SameFile(a.info, b.info) &&
+		a.info.ModTime().Equal(b.info.ModTime()) &&
+		a.info.Size() == b.info.Size()
 }
 
 // Snapshot is a point-in-time copy of all screener list files and in-memory sets.
@@ -81,31 +118,93 @@ type Snapshot struct {
 // New loads all lists from the paths in cfg.
 // Missing files are silently skipped (treated as empty).
 func New(cfg Config) (*Screener, error) {
-	s := &Screener{
-		cfg:         cfg,
-		screenedIn:  make(map[string]bool),
-		screenedOut: make(map[string]bool),
-		feed:        make(map[string]bool),
-		paperTrail:  make(map[string]bool),
-		spam:        make(map[string]bool),
-		notify:      make(map[string]bool),
-	}
-	for path, m := range map[string]map[string]bool{
-		cfg.ScreenedIn:  s.screenedIn,
-		cfg.ScreenedOut: s.screenedOut,
-		cfg.Feed:        s.feed,
-		cfg.PaperTrail:  s.paperTrail,
-		cfg.Spam:        s.spam,
-		cfg.Notify:      s.notify,
-	} {
-		if path == "" {
-			continue
-		}
-		if err := loadList(path, m); err != nil {
-			return nil, fmt.Errorf("load screener list %s: %w", path, err)
-		}
+	s := &Screener{cfg: cfg}
+	if err := s.loadAllLocked(); err != nil {
+		return nil, err
 	}
 	return s, nil
+}
+
+// listPaths returns every configured list path (empty paths skipped).
+func (s *Screener) listPaths() []string {
+	var paths []string
+	for _, p := range []string{s.cfg.ScreenedIn, s.cfg.ScreenedOut, s.cfg.Feed, s.cfg.PaperTrail, s.cfg.Spam, s.cfg.Notify} {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+// loadAllLocked (re)reads every list from disk into fresh sets and swaps
+// them in only when all reads succeed, so a failed reload keeps the
+// previous state. Each file is stat'ed before it is read: a write racing
+// the read leaves a stale stamp, and the next Refresh reloads again.
+// Caller must hold s.mu for writing (or own s exclusively, as New does).
+func (s *Screener) loadAllLocked() error {
+	sets := map[string]map[string]bool{}
+	stamps := map[string]fileStamp{}
+	for _, path := range s.listPaths() {
+		st, err := statStamp(path)
+		if err != nil {
+			return fmt.Errorf("stat screener list %s: %w", path, err)
+		}
+		m := make(map[string]bool)
+		if err := loadList(path, m); err != nil {
+			return fmt.Errorf("load screener list %s: %w", path, err)
+		}
+		stamps[path] = st
+		sets[path] = m
+	}
+	get := func(path string) map[string]bool {
+		if m, ok := sets[path]; ok {
+			return m
+		}
+		return make(map[string]bool)
+	}
+	s.screenedIn = get(s.cfg.ScreenedIn)
+	s.screenedOut = get(s.cfg.ScreenedOut)
+	s.feed = get(s.cfg.Feed)
+	s.paperTrail = get(s.cfg.PaperTrail)
+	s.spam = get(s.cfg.Spam)
+	s.notify = get(s.cfg.Notify)
+	s.stamps = stamps
+	return nil
+}
+
+// Refresh reloads all lists from disk when any list file changed since it
+// was last read (by another neomd instance, Syncthing, or a manual edit).
+// It is cheap when nothing changed (one stat per list file). Returns true
+// when a reload happened. On error the previous in-memory state is kept.
+//
+// Without this a long-running TUI keeps classifying against the lists as
+// they were at startup, and would e.g. move a sender approved in another
+// instance back to ToScreen.
+func (s *Screener) Refresh() (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refreshLocked()
+}
+
+func (s *Screener) refreshLocked() (bool, error) {
+	changed := false
+	for _, path := range s.listPaths() {
+		st, err := statStamp(path)
+		if err != nil {
+			return false, fmt.Errorf("stat screener list %s: %w", path, err)
+		}
+		if old, ok := s.stamps[path]; !ok || !old.same(st) {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return false, nil
+	}
+	if err := s.loadAllLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // IsEmpty returns true when all screener lists are empty (no senders classified yet).
@@ -217,6 +316,9 @@ func (s *Screener) AddNotify(from string) error {
 	if s.cfg.Notify == "" {
 		return fmt.Errorf("notify list path not configured (set [screener].notify in config.toml)")
 	}
+	if _, err := s.refreshLocked(); err != nil {
+		return err
+	}
 	return s.addToList(s.cfg.Notify, s.notify, from)
 }
 
@@ -226,6 +328,9 @@ func (s *Screener) RemoveNotify(from string) error {
 	defer s.mu.Unlock()
 	if s.cfg.Notify == "" {
 		return nil
+	}
+	if _, err := s.refreshLocked(); err != nil {
+		return err
 	}
 	return s.removeFromList(s.cfg.Notify, s.notify, from)
 }
@@ -244,25 +349,28 @@ func domainMatch(addr string, set map[string]bool) bool {
 func (s *Screener) Approve(from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.refreshLocked(); err != nil {
+		return err
+	}
 	snap := s.snapshotLocked()
 	if err := s.removeFromList(s.cfg.ScreenedOut, s.screenedOut, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Feed, s.feed, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.PaperTrail, s.paperTrail, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Spam, s.spam, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.addToList(s.cfg.ScreenedIn, s.screenedIn, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	return nil
@@ -272,25 +380,28 @@ func (s *Screener) Approve(from string) error {
 func (s *Screener) Block(from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.refreshLocked(); err != nil {
+		return err
+	}
 	snap := s.snapshotLocked()
 	if err := s.removeFromList(s.cfg.ScreenedIn, s.screenedIn, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Feed, s.feed, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.PaperTrail, s.paperTrail, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Spam, s.spam, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.addToList(s.cfg.ScreenedOut, s.screenedOut, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	return nil
@@ -300,25 +411,28 @@ func (s *Screener) Block(from string) error {
 func (s *Screener) MarkSpam(from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.refreshLocked(); err != nil {
+		return err
+	}
 	snap := s.snapshotLocked()
 	if err := s.removeFromList(s.cfg.ScreenedIn, s.screenedIn, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.ScreenedOut, s.screenedOut, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Feed, s.feed, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.PaperTrail, s.paperTrail, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.addToList(s.cfg.Spam, s.spam, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	return nil
@@ -328,25 +442,28 @@ func (s *Screener) MarkSpam(from string) error {
 func (s *Screener) MarkFeed(from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.refreshLocked(); err != nil {
+		return err
+	}
 	snap := s.snapshotLocked()
 	if err := s.removeFromList(s.cfg.ScreenedIn, s.screenedIn, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.ScreenedOut, s.screenedOut, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.PaperTrail, s.paperTrail, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Spam, s.spam, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.addToList(s.cfg.Feed, s.feed, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	return nil
@@ -356,25 +473,28 @@ func (s *Screener) MarkFeed(from string) error {
 func (s *Screener) MarkPaperTrail(from string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if _, err := s.refreshLocked(); err != nil {
+		return err
+	}
 	snap := s.snapshotLocked()
 	if err := s.removeFromList(s.cfg.ScreenedIn, s.screenedIn, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.ScreenedOut, s.screenedOut, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Feed, s.feed, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.removeFromList(s.cfg.Spam, s.spam, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	if err := s.addToList(s.cfg.PaperTrail, s.paperTrail, from); err != nil {
-		s.restoreLocked(snap)
+		s.restoreLocked(snap, from)
 		return err
 	}
 	return nil
@@ -389,9 +509,13 @@ func cloneSet(src map[string]bool) map[string]bool {
 }
 
 // Snapshot captures the current screener state so a caller can roll back.
+// It refreshes from disk first so the snapshot reflects the files as they
+// are now, not as they were when this instance started; a refresh error is
+// ignored (the snapshot then reflects the last successfully loaded state).
 func (s *Screener) Snapshot() Snapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, _ = s.refreshLocked()
 	return s.snapshotLocked()
 }
 
@@ -406,48 +530,71 @@ func (s *Screener) snapshotLocked() Snapshot {
 	}
 }
 
-func writeSet(path string, m map[string]bool) error {
-	lines := make([]string, 0, len(m))
-	for addr := range m {
-		lines = append(lines, addr)
-	}
-	content := ""
-	if len(lines) > 0 {
-		content = strings.Join(lines, "\n") + "\n"
-	}
-	return os.WriteFile(path, []byte(content), 0600)
-}
-
-// Restore rewrites all screener list files and in-memory sets from a snapshot.
-func (s *Screener) Restore(snapshot Snapshot) error {
+// Restore rolls the screener lists back to snapshot for the given senders
+// ("Name <addr>", bare addresses or "@domain" entries). Only those entries
+// are touched, by the same line-level add/remove the mutations use, so
+// entries other instances added meanwhile — and comments and ordering in
+// the files — survive. With no senders every entry that differs from the
+// snapshot is reverted (the old whole-state behaviour; avoid when other
+// instances may be writing the lists).
+//
+// Errors don't stop the rollback: every entry is attempted and the errors
+// are joined.
+func (s *Screener) Restore(snapshot Snapshot, senders ...string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.restoreLocked(snapshot)
+	if len(senders) > 0 {
+		// Pick up concurrent edits first so the per-entry diff below runs
+		// against the files as they are now.
+		_, _ = s.refreshLocked()
+	}
+	return s.restoreLocked(snapshot, senders...)
 }
 
 // restoreLocked is the lock-free variant for callers that already hold s.mu.
-func (s *Screener) restoreLocked(snapshot Snapshot) error {
-	if err := writeSet(s.cfg.ScreenedIn, snapshot.ScreenedIn); err != nil {
-		return err
+func (s *Screener) restoreLocked(snapshot Snapshot, senders ...string) error {
+	lists := []struct {
+		path string
+		cur  map[string]bool
+		want map[string]bool
+	}{
+		{s.cfg.ScreenedIn, s.screenedIn, snapshot.ScreenedIn},
+		{s.cfg.ScreenedOut, s.screenedOut, snapshot.ScreenedOut},
+		{s.cfg.Feed, s.feed, snapshot.Feed},
+		{s.cfg.PaperTrail, s.paperTrail, snapshot.PaperTrail},
+		{s.cfg.Spam, s.spam, snapshot.Spam},
 	}
-	if err := writeSet(s.cfg.ScreenedOut, snapshot.ScreenedOut); err != nil {
-		return err
+	var errs []error
+	for _, l := range lists {
+		var addrs []string
+		if len(senders) > 0 {
+			for _, from := range senders {
+				addrs = append(addrs, normalise(from))
+			}
+		} else {
+			for a := range l.cur {
+				addrs = append(addrs, a)
+			}
+			for a := range l.want {
+				if !l.cur[a] {
+					addrs = append(addrs, a)
+				}
+			}
+		}
+		for _, a := range addrs {
+			var err error
+			switch {
+			case l.cur[a] && !l.want[a]:
+				err = s.removeFromList(l.path, l.cur, a)
+			case !l.cur[a] && l.want[a]:
+				err = s.addToList(l.path, l.cur, a)
+			}
+			if err != nil {
+				errs = append(errs, err)
+			}
+		}
 	}
-	if err := writeSet(s.cfg.Feed, snapshot.Feed); err != nil {
-		return err
-	}
-	if err := writeSet(s.cfg.PaperTrail, snapshot.PaperTrail); err != nil {
-		return err
-	}
-	if err := writeSet(s.cfg.Spam, snapshot.Spam); err != nil {
-		return err
-	}
-	s.screenedIn = cloneSet(snapshot.ScreenedIn)
-	s.screenedOut = cloneSet(snapshot.ScreenedOut)
-	s.feed = cloneSet(snapshot.Feed)
-	s.paperTrail = cloneSet(snapshot.PaperTrail)
-	s.spam = cloneSet(snapshot.Spam)
-	return nil
+	return errors.Join(errs...)
 }
 
 // removeFromList deletes addr from the file and in-memory set if present.
@@ -468,7 +615,11 @@ func (s *Screener) removeFromList(path string, m map[string]bool, from string) e
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
 		line := sc.Text()
-		if normalise(line) != addr {
+		// Compare the parsed entry (inline "# comment" stripped, exactly as
+		// loadList reads it); comparing the raw line would leave
+		// `addr  # note` in the file, and the next Refresh would bring the
+		// removed sender back.
+		if entry, ok := parseEntry(line); !ok || entry != addr {
 			keep = append(keep, line)
 		}
 	}
@@ -513,19 +664,24 @@ func loadList(path string, m map[string]bool) error {
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+		if entry, ok := parseEntry(sc.Text()); ok {
+			m[entry] = true
 		}
-		if i := strings.IndexByte(line, '#'); i >= 0 {
-			line = strings.TrimSpace(line[:i])
-			if line == "" {
-				continue
-			}
-		}
-		m[normalise(line)] = true
 	}
 	return sc.Err()
+}
+
+// parseEntry returns the normalised list entry on one line, or ok=false for
+// blank and comment-only lines. An inline "# comment" suffix is stripped.
+func parseEntry(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	if i := strings.IndexByte(line, '#'); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	if line == "" {
+		return "", false
+	}
+	return normalise(line), true
 }
 
 // appendLine appends a single line to path, creating the file if needed.
@@ -535,6 +691,11 @@ func appendLine(path, line string) error {
 		return fmt.Errorf("open %s: %w", path, err)
 	}
 	defer f.Close()
+	// A hand-edited file may lack a final newline; appending straight after
+	// it would glue the new entry onto the last one.
+	if needsLeadingNewline(path) {
+		line = "\n" + line
+	}
 	_, err = fmt.Fprintln(f, line)
 	return err
 }
@@ -550,4 +711,23 @@ func normalise(from string) string {
 		}
 	}
 	return strings.ToLower(strings.TrimSpace(from))
+}
+
+// needsLeadingNewline reports whether path is non-empty and does not end in
+// a newline.
+func needsLeadingNewline(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false
+	}
+	buf := make([]byte, 1)
+	if _, err := f.ReadAt(buf, info.Size()-1); err != nil {
+		return false
+	}
+	return buf[0] != '\n'
 }

@@ -73,6 +73,10 @@ What it pins (all byte-exact, not substring checks):
   arrives with To/Cc/Bcc routing, umlaut subject, literal-markdown plain part,
   rendered HTML (bold/link/callout), text sig in both parts, HTML sig in HTML
   only, attachment bytes identical, and no internal marker delivered.
+  `TestHardening_Workflow_EditorHeaderEditsAndValidation`: reply-all pre-populates
+  `auto_bcc` into the prelude; deleting `cc:`/`bcc:` in the editor omits them
+  from headers and RCPT TO; malformed `# [neomd: ...]` lines block send until
+  fixed and never leak into delivered mail.
 - **`internal/ui/send_hardening_test.go`** — RCPT TO is complete (To+Cc+Bcc), deduped,
   bare addresses only, and unchanged by contact-name decoration; messy input
   (double/trailing commas, whitespace) never yields empty or malformed RCPT
@@ -174,7 +178,7 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   list individual messages. Enter/`l`/`T` on that row opens the members across folders
   (`SearchByMessageIDs`: Message-ID OR In-Reply-To, capped at the `mergeSearchMaxIDs`
   = 100 most recently stored ids) in a `Merged: <title>` off-tab; `T` on a normal row is
-  unchanged. `esc` or `h` closes any off-tab view (or clears `/` and `z`) — `h` mirrors
+  unchanged. `esc` or `h` closes any off-tab view (or clears `/` and `Z`) — `h` mirrors
   the reader's "back" and still pages up when nothing is open (test
   `TestInboxHKeyClosesOffTabView`). Bulk keys and `m` expand
   to the members via `targetEmails()`. Sender rules are applied on every folder load
@@ -203,6 +207,59 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   attachments (re-injected as `# [attach]` lines — editor body is source of truth),
   Bcc, selected From, and reply tracking (see above). History: CHANGELOG 2026-04-08,
   2026-05-06, 2026-07-02, 2026-07-09 — this area regresses easily.
+- **Editor header block is the source of truth + strict pre-send validation** —
+  `editor.ParseHeadersStrict` (`internal/editor/editor.go`) + `parseEditorDone` /
+  `validatePendingSend` (`internal/ui/validate.go`) handle every editor exit
+  (compose, reply, forward, draft, re-edit, spell-check, AI handoff). Deleting or
+  clearing `# [neomd: cc: ...]` or `# [neomd: bcc: ...]` clears the field;
+  `auto_bcc` is pre-populated into the initial compose/reply/forward prelude so
+  deleting it omits `auto_bcc` for that email; replies and forwards honor added
+  `cc:`/`bcc:`. Only the leading header block sets fields, AND any `# [neomd:...`
+  line appearing below the body outside fenced code blocks and `>` quotes is
+  flagged as an invalid header and stripped from `Body` (prevents a misplaced
+  `bcc:` or an AI intro line above headers from leaking into the body). Malformed
+  or misplaced `# [neomd:...` lines, invalid recipient addresses, empty `To:`, or
+  an unrecognized edited `From:` highlight in red on pre-send and block sending
+  and send-later (`l`) without discarding the draft (`d` also blocks when
+  malformed header lines exist so nothing is dropped); `e` re-injects any
+  malformed/misplaced header lines and invalid `From:` verbatim at the top so the
+  user can fix them (`presendPrelude`). AI handoff (`i`) still falls back to
+  previous headers only when the AI stripped every `# [neomd:...` line. Tests:
+  `TestParseHeadersStrict`, `TestParseHeadersStrict_MisplacedHeaderBelowBody`,
+  `TestValidateAddressField`, `TestPresendValidation_BlocksSendAndPreservesDraftForReEdit`,
+  `TestPresendValidation_MisplacedBccBelowBodyAndAIHandoffIntro`,
+  `TestEditorHeaderEdits_DeleteCCAndAutoBCC`, `TestAIHandoff_FallbackWhenHeadersStripped`,
+  `TestHardening_Workflow_EditorHeaderEditsAndValidation`.
+- **Configurable pre-send send key (`[ui].send_key`)** — defaults to `"enter"`
+  (`UIConfig.SendKeyOrDefault`, `validateSendKey` in `internal/config/config.go`;
+  checked in `updatePresend`/`viewPresend`). `"ctrl+enter"` is rejected at config
+  load (unsupported by Bubble Tea v1) with a message suggesting `"alt+enter"`;
+  conflicting pre-send bindings are also rejected. Tests: `TestValidateSendKey`,
+  `TestLoad_SendKey`, `TestPresend_ConfigurableSendKey`.
+- **Send/schedule stays on pre-send until completion** — pressing send or
+  scheduling on `statePresend` keeps `statePresend`, `pendingSend`, `attachments`,
+  `pendingIsReply` and `requeue` intact with a dedicated `m.sending = true` flag
+  (isolated from `m.loading` so background `errMsg`/`emailsLoadedMsg`/etc. cannot
+  re-enable keys and cause a double send) until `sendDoneMsg`/`scheduleDoneMsg`
+  arrives. Emoji reactions tag `sendDoneMsg{isReaction: true}` so a reaction
+  finishing never wipes an open pre-send draft or changes `m.state`. SMTP
+  connections enforce dial and I/O deadlines (`smtpDialTimeout`/`smtpIOTimeout`
+  in `internal/smtp/sender.go`) so a stalled server cannot wedge `Sending…`.
+  `smtpIOTimeout` is a **stall** timeout, never a total budget: `writeDataBody`
+  refreshes it before DATA, before every `smtpDataChunk` and before the final
+  reply (2×), and `dialSMTP` caps the socket send buffer (`smtpWriteBuffer`,
+  1 MB) so progress is real — a large attachment on a slow uplink must still
+  send. A data-phase error closes the raw TCP conn so tls close_notify cannot
+  add 5 s to the failure. Footer text while sending comes from `m.sendingLabel`,
+  not `m.status` (background messages may overwrite the latter). On
+  failure, the user stays on `statePresend` with a wrapped red error banner and
+  action hints on a separate line below (`formatPresendStatus`). On success, the
+  draft clears, the `Sent`/`Scheduled` folder cache entry is invalidated, and
+  state returns to Inbox. Tests: `TestPresend_SMTPFailureStaysOnPresendAndPreservesDraft`,
+  `TestPresend_ReactionFinishingDoesNotWipeOpenDraft`,
+  `TestSendRaw_TimeoutOnUnresponsiveServer`,
+  `TestSendRaw_SlowUploadOfLargeMessageDoesNotTimeOut`,
+  `TestPresend_SendingLabelSurvivesBackgroundStatus`.
 - **MIME structure by content** (`BuildMessage` in `internal/smtp/sender.go`):
   no attachments → `multipart/alternative`; file attachments → `mixed > alternative`;
   inline images → `related > (alternative + image parts with Content-ID)`; both →
@@ -216,9 +273,20 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   `[attach] /path` (inline form), never HTML comments (treesitter hides them in nvim).
   Only regular files are accepted (`filterValidAttachments`); skipped paths are surfaced
   in the status bar. Test: `TestFilterValidAttachments`.
-- **BCC privacy** — Bcc is excluded from message headers but included in SMTP `RCPT TO`;
-  comma-separated recipients are split into individual RCPT commands; `auto_bcc` is
-  deduped and visible (never silent). Test: `TestCollectRcptTo`.
+- **Attachment picker reopens in the last folder** — after a pick, the folder of the
+  last valid file goes to `config.AttachLastDirPath()` (`~/.cache/neomd/attach_lastdir`,
+  shared with the dotfiles `<leader>a` helper); the next yazi launch gets it as its
+  start directory. Only for `yazi` (not a custom `$NEOMD_FILE_PICKER`); a missing folder
+  falls back to the default. Test: `TestAttachLastDir_RoundTrip`.
+- **BCC privacy & Sent archive** — Bcc is excluded from SMTP wire message headers
+  but included in SMTP `RCPT TO`; comma-separated recipients are split into
+  individual RCPT commands; `auto_bcc` is deduped and visible (never silent).
+  ONLY after `smtp.SendRaw` succeeds with the Bcc-free wire bytes, `sendEmailCmd`
+  archives the Sent-folder copy via `smtp.WithBCCHeader(raw, bcc)` (immutable copy,
+  CRLF-sanitized) so `reader.go` and `openInNeovim()` (`neovimViewHeader`) show
+  both `Cc:` and `Bcc:` on sent mail. Tests: `TestCollectRcptTo`,
+  `TestHardening_WithBCCHeader_PreservesWireBytesAndSanitizes`,
+  `TestNeovimViewHeader_IncludesCCAndBCC`.
 - **RFC compliance** — Message-ID uses the sender's domain (never `@neomd`/`@localhost`);
   quoted-printable encodes trailing whitespace before CRLF (`=20`) so Markdown two-space
   hard breaks survive SMTP relays; text/plain part comes before text/html.
@@ -417,6 +485,22 @@ that conversation; "the test was too strict" is not a decision an agent makes al
 
 ## Inbox Display
 
+- **ToScreen is grouped by recipient address** (`internal/ui/recipient_groups.go`,
+  `setGroupedEmails` in `inbox.go`, `groupedView`/`toggleSelectedGroup` in `model.go`) —
+  only on the ToScreen tab itself (never off-tabs/search). Group = first own address in
+  To/Cc (`config.MyAddressPatterns`), else first To, else `other`. Order:
+  `[screener.groups] order` → config order → A–Z → `other` last; `enabled = false` (default
+  true, `IsEnabled`) restores the flat list. Groups never
+  auto-collapse; `za` (or `enter`/`l` on a header) folds, session-only. Header rows are `groupHeaderItem`, not
+  `emailItem`, so no email action can ever hit them; after screening, the cursor skips
+  headers (`nearestEmailRow`, `survivingEmailNear`); the cursor never rests on a header after a
+  load/refresh; folding drops marks of the folded emails. Tests: `TestGroupedViewCursorStartsOnEmail`,
+  `TestRemoveFromListGroupAboveEmpties`, `TestZaCollapseDropsMarksOfFoldedGroup`, `TestRecipientGroupKey`, `TestGroupEmailsOrder`,
+  `TestSetGroupedEmailsItems`, `TestGroupedHeaderSelectionIsNotAnEmail`,
+  `TestApplyFilterGroupsOnlyInToScreen`, `TestRemoveFromListSkipsGroupHeaders`,
+  `TestZaTogglesGroupFromEmailRow`, `TestZaOutsideToScreenIsNoop`,
+  `TestShiftZTogglesUnreadOnly`, `TestMyAddressPatternsOrder`.
+
 - **Rows never overflow the terminal width** — complex scripts (Bengali/Arabic/Thai/emoji)
   collapse to `·` for display only; CJK passes through (East Asian Wide is deterministic);
   the original subject is never mutated (reply/forward/thread logic uses the real RFC
@@ -441,6 +525,14 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   break comma-splitting fall back to the bare address. Tests:
   `TestFormatEnvelopeAddr`, `TestExpandSearchQueries`,
   `TestContactNamesForResolvesBareAddresses`.
+- **Server search never spins forever** — `space /` runs under a 30s deadline
+  (`imapSearchTimeout`, `internal/ui/search.go`); `withConnRetryable` closes the socket
+  when a non-nil ctx ends (`closeOnDone`) because go-imap v2 `Wait()` ignores ctx, then
+  drops the conn without retry; `SearchAllFolders` returns the ctx error rather than
+  "no results". `esc`/`ctrl+c` cancel a running search (`cancelIMAPSearch`; `ctrl+c`
+  must not quit then), and stale results are dropped by `imapSearchSeq`. Tests:
+  `TestMem_WithConnRetry_DeadlineUnblocksHungWait`,
+  `TestMem_SearchAllFolders_ReportsCtxError`, `TestIMAPSearch_EscAndCtrlCCancel`.
 - **Optimistic removal is never trusted past an error** — `x`/`A`/`B`/`M*`/`I O F P $`
   and auto-screen drop rows via `removeFromList` (`internal/ui/model.go`) before the
   MOVE runs; `removeFromList` rebuilds the list so the cursor lands on the same
@@ -871,4 +963,6 @@ that conversation; "the test was too strict" is not a decision an agent makes al
   markdown tables.
 - **Avoid modifier keys for new bindings** — user's tmux prefix is `C-t`; `ctrl+a`/`ctrl+e`
   collide with textinput line-start/end. Prefer plain letters, especially on pre-send.
+- **`z` is a fold chord prefix in the inbox (vim `za`), unread-only is `Z`** — do not bind
+  plain `z` again. Tests: `TestShiftZTogglesUnreadOnly`, `TestZaTogglesGroupFromEmailRow`.
 - **README.md syncs to the docs site** (`scripts/sync-readme-to-docs.sh` via `make docs`).

@@ -115,7 +115,7 @@ type tagsModel struct {
 
 	// active is the list's tag filter (f / F in the picker): while
 	// non-empty, applyFilter shows only emails carrying ANY of these
-	// keywords (OR). A view mode like z unread-only, not a search: it
+	// keywords (OR). A view mode like Z unread-only, not a search: it
 	// survives folder switches, reloads and account changes until F or
 	// esc in the inbox clears it.
 	active map[string]bool

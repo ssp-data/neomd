@@ -46,7 +46,9 @@ func instantModel(t *testing.T, n int) Model {
 func uidsInList(m Model) []uint32 {
 	var out []uint32
 	for _, it := range m.inbox.Items() {
-		out = append(out, it.(emailItem).email.UID)
+		if e, ok := it.(emailItem); ok { // skip ToScreen group headers
+			out = append(out, e.email.UID)
+		}
 	}
 	return out
 }
@@ -133,7 +135,7 @@ func TestOptimistic_ScreenInToScreenRemovesSameSender(t *testing.T) {
 	}
 	m.emails[1].From = "Other <o@example.com>" // uid 3
 	m.applyFilter()
-	m.inbox.Select(0) // uid 4, Sender <s@example.com>
+	m.inbox.Select(1) // uid 4, Sender <s@example.com> (row 0 is the "other" group header)
 	res, cmd := m.updateInbox(key("I"))
 	mm := res.(Model)
 	if cmd == nil || mm.loading {
@@ -244,7 +246,7 @@ func TestOptimistic_CursorLandsOnNextRowAfterSenderExpansionAbove(t *testing.T) 
 	m.emails[4].From = "D <d@example.com>" // uid 2
 	m.emails[5].From = "E <e@example.com>" // uid 1
 	m.applyFilter()
-	m.inbox.Select(3) // uid 3 = S3
+	m.inbox.Select(4) // uid 3 = S3 (row 0 is the "other" group header)
 	res, _ := m.updateInbox(key("I"))
 	mm := res.(Model)
 	if got := uidsInList(mm); len(got) != 3 || got[0] != 4 || got[1] != 2 || got[2] != 1 {

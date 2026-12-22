@@ -24,6 +24,7 @@ type emailItem struct {
 	threadPrefix string    // tree chars e.g. "┌─>" for threaded display
 	hasSpyPixel  bool      // tracking pixels were detected when body was loaded
 	merge        *mergeRow // non-nil: collapsed user-merged group; email is its newest member
+	group        string    // ToScreen recipient group key ("" outside the grouped view)
 }
 
 func (e emailItem) FilterValue() string { return e.email.From + " " + e.email.Subject }
@@ -54,6 +55,10 @@ const (
 )
 
 func (d emailDelegate) Render(w io.Writer, m list.Model, index int, item list.Item) {
+	if g, ok := item.(groupHeaderItem); ok {
+		renderGroupHeader(w, m, index, g)
+		return
+	}
 	e, ok := item.(emailItem)
 	if !ok {
 		return
@@ -420,7 +425,13 @@ func setEmails(l *list.Model, emails []imap.Email, marked map[uint32]bool, spyPi
 		threaded = threadEmails(emails, sortField, sortReverse)
 	}
 	threaded = collapseMerges(threaded, titleOf, sortField, sortReverse)
-	items := make([]list.Item, len(threaded))
+	return l.SetItems(appendEmailItems(nil, threaded, 1, "", marked, spyPixels, prefixFolders))
+}
+
+// appendEmailItems appends one emailItem per threaded row to items, numbering
+// them from firstIndex and tagging them with group ("" outside the grouped
+// ToScreen view).
+func appendEmailItems(items []list.Item, threaded []threadedEmail, firstIndex int, group string, marked map[uint32]bool, spyPixels map[string]bool, prefixFolders bool) []list.Item {
 	for i, te := range threaded {
 		displaySubj := te.email.Subject
 		if prefixFolders {
@@ -434,17 +445,66 @@ func setEmails(l *list.Model, emails []imap.Email, marked map[uint32]bool, spyPi
 				isMarked = isMarked && marked[mem.UID]
 			}
 		}
-		items[i] = emailItem{
+		items = append(items, emailItem{
 			email:        te.email,
-			index:        i + 1,
+			index:        firstIndex + i,
 			marked:       isMarked,
 			displaySubj:  displaySubj,
 			threadPrefix: te.threadPrefix,
 			hasSpyPixel:  spyPixels[spyPixelKey(te.email.Folder, te.email.UID)],
 			merge:        te.merge,
+			group:        group,
+		})
+	}
+	return items
+}
+
+// groupHeaderItem is the section row of a ToScreen recipient group. It is
+// not an emailItem, so selectedEmail/selectedItem return nothing for it and
+// no email action can hit it.
+type groupHeaderItem struct {
+	key       string
+	count     int
+	collapsed bool
+}
+
+func (g groupHeaderItem) FilterValue() string { return "" }
+
+// setGroupedEmails fills the list with recipient groups: a header row per
+// group, followed by its threaded email rows unless the group is collapsed.
+// Email numbering counts email rows only, across all groups.
+func setGroupedEmails(l *list.Model, groups []recipientGroup, collapsed map[string]bool, marked map[uint32]bool, spyPixels map[string]bool, sortField string, sortReverse bool, titleOf func(string) (string, bool)) tea.Cmd {
+	var items []list.Item
+	next := 1
+	for _, g := range groups {
+		isCollapsed := collapsed[g.Key]
+		items = append(items, groupHeaderItem{key: g.Key, count: len(g.Emails), collapsed: isCollapsed})
+		if isCollapsed {
+			continue
 		}
+		threaded := collapseMerges(threadEmails(g.Emails, sortField, sortReverse), titleOf, sortField, sortReverse)
+		items = appendEmailItems(items, threaded, next, g.Key, marked, spyPixels, false)
+		next += len(threaded)
 	}
 	return l.SetItems(items)
+}
+
+// renderGroupHeader draws "▾ key (n)" (▸ when collapsed).
+func renderGroupHeader(w io.Writer, m list.Model, index int, g groupHeaderItem) {
+	arrow := "▾"
+	if g.collapsed {
+		arrow = "▸"
+	}
+	width := m.Width()
+	if width <= 0 {
+		width = 80
+	}
+	text := truncate(fmt.Sprintf("%s %s (%d)", arrow, displaySafe(g.key), g.count), width)
+	if index == m.Index() {
+		fmt.Fprint(w, styleSelected.Render(padRight(text, width)))
+		return
+	}
+	fmt.Fprint(w, lipgloss.NewStyle().Foreground(colorPrimary).Bold(true).Render(text))
 }
 
 // selectedEmail returns the currently highlighted email, or nil.

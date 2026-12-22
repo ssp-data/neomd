@@ -10,12 +10,14 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/mail"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sspaeti/neomd/internal/render"
 )
@@ -1337,4 +1339,73 @@ func TestBuildMessage_SizedImageKeepsWidthHeightAfterEmbedding(t *testing.T) {
 	if strings.Contains(flat, `title="70x70"`) {
 		t.Error("size marker leaked as title attribute")
 	}
+}
+
+// An unresponsive SMTP server (accepts TCP, never sends greeting/TLS reply)
+// must time out instead of hanging the TUI's pre-send "Sending…" state forever.
+func TestSendRaw_TimeoutOnUnresponsiveServer(t *testing.T) {
+	origDial, origIO := smtpDialTimeout, smtpIOTimeout
+	smtpDialTimeout = 150 * time.Millisecond
+	smtpIOTimeout = 150 * time.Millisecond
+	t.Cleanup(func() {
+		smtpDialTimeout = origDial
+		smtpIOTimeout = origIO
+	})
+
+	startBlackhole := func(t *testing.T) (host, port string) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				// Hold the connection open silently until test cleanup.
+				t.Cleanup(func() { c.Close() })
+			}
+		}()
+		h, p, err := net.SplitHostPort(ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h, p
+	}
+
+	t.Run("STARTTLS blackhole times out", func(t *testing.T) {
+		host, port := startBlackhole(t)
+		start := time.Now()
+		err := SendRaw(Config{
+			Host:     host,
+			Port:     port,
+			From:     "me@example.com",
+			STARTTLS: true,
+		}, []string{"you@example.com"}, []byte("Subject: hi\r\n\r\nhello\r\n"))
+		if err == nil {
+			t.Fatal("expected timeout error from silent STARTTLS server, got nil")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("STARTTLS send hung for %v, expected <=2s timeout", elapsed)
+		}
+	})
+
+	t.Run("implicit TLS blackhole times out", func(t *testing.T) {
+		host, port := startBlackhole(t)
+		start := time.Now()
+		err := SendRaw(Config{
+			Host: host,
+			Port: port,
+			From: "me@example.com",
+		}, []string{"you@example.com"}, []byte("Subject: hi\r\n\r\nhello\r\n"))
+		if err == nil {
+			t.Fatal("expected timeout error from silent TLS server, got nil")
+		}
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Fatalf("TLS send hung for %v, expected <=2s timeout", elapsed)
+		}
+	})
 }

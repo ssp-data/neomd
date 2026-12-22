@@ -82,28 +82,70 @@ func (c *Config) MatchesAlternative(addr string) bool {
 // matchesAlternative is case-insensitive; "*@domain" and "@domain" entries
 // match every address at exactly that domain.
 func matchesAlternative(list []string, addr string) bool {
-	addr = strings.ToLower(strings.TrimSpace(addr))
-	if addr == "" {
-		return false
-	}
 	for _, al := range list {
-		al = strings.ToLower(strings.TrimSpace(al))
-		switch {
-		case al == "":
-			continue
-		case strings.HasPrefix(al, "*@"):
-			if strings.HasSuffix(addr, al[1:]) && strings.Count(addr, "@") == 1 {
-				return true
-			}
-		case strings.HasPrefix(al, "@"):
-			if strings.HasSuffix(addr, al) && strings.Count(addr, "@") == 1 {
-				return true
-			}
-		case al == addr:
+		if MatchesAddrPattern(al, addr) {
 			return true
 		}
 	}
 	return false
+}
+
+// MatchesAddrPattern reports whether the bare address addr matches one
+// alternative_emails-style pattern: an exact address, or "*@domain" /
+// "@domain" for every address at exactly that domain. Case-insensitive.
+func MatchesAddrPattern(pattern, addr string) bool {
+	addr = strings.ToLower(strings.TrimSpace(addr))
+	al := strings.ToLower(strings.TrimSpace(pattern))
+	if addr == "" || al == "" {
+		return false
+	}
+	switch {
+	case strings.HasPrefix(al, "*@"):
+		return strings.HasSuffix(addr, al[1:]) && strings.Count(addr, "@") == 1
+	case strings.HasPrefix(al, "@"):
+		return strings.HasSuffix(addr, al) && strings.Count(addr, "@") == 1
+	}
+	return al == addr
+}
+
+// MyAddressPatterns lists every address (or "*@domain" pattern) that is
+// "me", in config order: each account's From, then that account's
+// alternative_emails; then each [[senders]] From; then the root-level
+// alternative_emails. Lowercased and deduplicated (first occurrence wins).
+// It is the default importance order of the ToScreen recipient groups.
+func (c *Config) MyAddressPatterns() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	bare := func(from string) string {
+		if a, err := mail.ParseAddress(from); err == nil {
+			return a.Address
+		}
+		return from
+	}
+	for _, a := range c.ActiveAccounts() {
+		add(bare(a.From))
+		for _, al := range a.AlternativeEmails {
+			add(al)
+		}
+	}
+	for _, s := range c.Senders {
+		add(bare(s.From))
+	}
+	for _, al := range c.AlternativeEmails {
+		add(al)
+	}
+	return out
 }
 
 // IsOAuth2 reports whether this account uses OAuth2 instead of password auth.
@@ -133,6 +175,25 @@ type ScreenerConfig struct {
 	PaperTrail  string `toml:"papertrail"`
 	Spam        string `toml:"spam"`
 	Notify      string `toml:"notify"` // optional: addresses or @domain entries that fire desktop notifications
+
+	// Groups orders the recipient groups of the ToScreen folder
+	// ([screener.groups] in config.toml).
+	Groups ScreenerGroupsConfig `toml:"groups"`
+}
+
+// ScreenerGroupsConfig overrides the importance order of ToScreen's
+// recipient groups. Order entries are addresses or "*@domain" patterns
+// (matched like alternative_emails); groups they match come first, in list
+// order. Unlisted groups follow in config order (see MyAddressPatterns),
+// then alphabetically, with "other" last.
+type ScreenerGroupsConfig struct {
+	Enabled *bool    `toml:"enabled"` // default true; false = flat ToScreen list
+	Order   []string `toml:"order"`
+}
+
+// IsEnabled reports whether ToScreen is grouped by recipient (default true).
+func (g ScreenerGroupsConfig) IsEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
 }
 
 // Theme overrides individual colour slots used by the UI. Any field left
@@ -323,6 +384,107 @@ type UIConfig struct {
 	DraftBackupCount      int             `toml:"draft_backup_count"`      // rolling compose backups in ~/.cache/neomd/drafts/ (default 20, -1 = disabled)
 	MarkAsReadAfterSecs   int             `toml:"mark_as_read_after_secs"` // seconds in reader before marking as read (0 = immediate, default 7)
 	InstantFolderSwitch   *bool           `toml:"instant_folder_switch"`   // show the last-seen list at once and refresh behind it (default true)
+	SendKey               string          `toml:"send_key"`                // pre-send key that confirms and sends (default "enter"; e.g. "alt+enter", "S", "ctrl+s")
+}
+
+// SendKeyOrDefault returns the normalized Bubble Tea key string that confirms
+// sending on the pre-send screen (default "enter").
+func (u UIConfig) SendKeyOrDefault() string {
+	if k := normalizeSendKey(u.SendKey); k != "" {
+		return k
+	}
+	return "enter"
+}
+
+// normalizeSendKey canonicalizes modifier/special key casing to match Bubble
+// Tea's KeyMsg.String() output while preserving case on single-letter keys
+// (e.g. "S" stays "S", "Alt+Enter" → "alt+enter", "Ctrl+S" → "ctrl+s").
+func normalizeSendKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	low := strings.ToLower(s)
+	switch {
+	case low == "enter" || low == "return":
+		return "enter"
+	case low == "alt+enter" || low == "alt+return":
+		return "alt+enter"
+	case strings.HasPrefix(low, "ctrl+"):
+		return low
+	case strings.HasPrefix(low, "alt+"):
+		// Preserve case after "alt+" only for single uppercase letters? Bubble Tea
+		// emits "alt+a" / "alt+S" matching the rune; keep the suffix as typed
+		// unless it's a named key.
+		rest := s[4:]
+		if len([]rune(rest)) == 1 {
+			return "alt+" + rest
+		}
+		return low
+	case len(low) >= 2 && low[0] == 'f':
+		if n, err := strconv.Atoi(low[1:]); err == nil && n >= 1 && n <= 20 {
+			return low
+		}
+	}
+	return s
+}
+
+// presendReservedKeys lists keys that already have fixed actions on the
+// pre-send screen (or globally) and cannot be used as ui.send_key.
+var presendReservedKeys = map[string]bool{
+	"ctrl+f": true,
+	"ctrl+b": true,
+	"ctrl+c": true,
+	"a":      true,
+	"D":      true,
+	"e":      true,
+	"s":      true,
+	"i":      true,
+	"d":      true,
+	"l":      true,
+	"x":      true,
+	"p":      true,
+	"esc":    true,
+	"?":      true,
+}
+
+// validateSendKey checks [ui].send_key at config load. Empty is valid
+// (defaults to "enter").
+func validateSendKey(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	k := normalizeSendKey(raw)
+	if k == "ctrl+enter" || k == "ctrl+return" {
+		return fmt.Errorf(`ui.send_key %q is not supported by Bubble Tea v1 (terminals cannot reliably distinguish Ctrl+Enter from Enter) — use "alt+enter", "S", or "ctrl+s" instead`, raw)
+	}
+	if presendReservedKeys[k] {
+		return fmt.Errorf("ui.send_key %q conflicts with an existing pre-send keybinding", raw)
+	}
+	switch {
+	case k == "enter" || k == "alt+enter":
+		return nil
+	case strings.HasPrefix(k, "ctrl+") && len(k) == 6 && k[5] >= 'a' && k[5] <= 'z':
+		// ctrl+m is enter and ctrl+i is tab in terminal C0 control codes.
+		if k == "ctrl+m" || k == "ctrl+i" || k == "ctrl+h" {
+			return fmt.Errorf("ui.send_key %q aliases a standard terminal control key — use %q, \"alt+enter\", \"S\", or \"ctrl+s\" instead", raw, "enter")
+		}
+		return nil
+	case strings.HasPrefix(k, "alt+"):
+		rest := k[4:]
+		if rs := []rune(rest); len(rs) == 1 && rs[0] > ' ' && rs[0] != 127 {
+			return nil
+		}
+	case len(k) >= 2 && k[0] == 'f':
+		if n, err := strconv.Atoi(k[1:]); err == nil && n >= 1 && n <= 20 {
+			return nil
+		}
+	default:
+		if rs := []rune(k); len(rs) == 1 && rs[0] > ' ' && rs[0] != 127 {
+			return nil
+		}
+	}
+	return fmt.Errorf(`ui.send_key %q is not a valid key (examples: "enter", "alt+enter", "S", "ctrl+s")`, raw)
 }
 
 // DraftBackups returns the max number of rolling draft backups (default 20, -1 = disabled).
@@ -798,6 +960,18 @@ func SpyPixelCachePath() string {
 	return filepath.Join(os.TempDir(), fmt.Sprintf("neomd_%d_spy_pixels", os.Getuid()))
 }
 
+// AttachLastDirPath returns the path of the file remembering the folder of
+// the last picked attachment, so the next file picker opens there. The
+// <leader>a nvim helper (dotfiles) reads/writes the same file.
+func AttachLastDirPath() string {
+	if dir, err := os.UserCacheDir(); err == nil {
+		p := filepath.Join(dir, cacheDirName)
+		_ = os.MkdirAll(p, 0o700)
+		return filepath.Join(p, "attach_lastdir")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("neomd_%d_attach_lastdir", os.Getuid()))
+}
+
 // ContactsCachePath returns the path for the harvested address→name cache
 // used to match name searches and decorate outgoing To/Cc headers.
 func ContactsCachePath() string {
@@ -997,6 +1171,9 @@ func (cfg *Config) validate() error {
 	}
 	if cfg.UI.MarkAsReadAfterSecs < 0 {
 		return fmt.Errorf("ui.mark_as_read_after_secs must be >= 0, got %d", cfg.UI.MarkAsReadAfterSecs)
+	}
+	if err := validateSendKey(cfg.UI.SendKey); err != nil {
+		return err
 	}
 	return nil
 }

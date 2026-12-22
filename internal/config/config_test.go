@@ -1165,3 +1165,94 @@ alternative_emails = ["inquiries@example.com", "*@example.org"]
 		t.Error("root-level list must not include account-level entries")
 	}
 }
+
+func TestValidateSendKey(t *testing.T) {
+	valid := []struct {
+		raw  string
+		want string
+	}{
+		{"", "enter"},
+		{"enter", "enter"},
+		{"ENTER", "enter"},
+		{"return", "enter"},
+		{"alt+enter", "alt+enter"},
+		{"Alt+Enter", "alt+enter"},
+		{"S", "S"},
+		{"y", "y"},
+		{"ctrl+s", "ctrl+s"},
+		{"Ctrl+S", "ctrl+s"},
+		{"f5", "f5"},
+		{"F12", "f12"},
+	}
+	for _, tt := range valid {
+		if err := validateSendKey(tt.raw); err != nil {
+			t.Errorf("validateSendKey(%q) unexpected error: %v", tt.raw, err)
+		}
+		if got := (UIConfig{SendKey: tt.raw}).SendKeyOrDefault(); got != tt.want {
+			t.Errorf("SendKeyOrDefault(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
+	}
+
+	invalid := []struct {
+		raw     string
+		wantSub string
+	}{
+		{"ctrl+enter", "Bubble Tea v1"},
+		{"Ctrl+Enter", "alt+enter"},
+		{"e", "conflicts"},
+		{"s", "conflicts"},
+		{"ctrl+f", "conflicts"},
+		{"ctrl+b", "conflicts"},
+		{"d", "conflicts"},
+		{"l", "conflicts"},
+		{"esc", "conflicts"},
+		{"ctrl+m", "aliases"},
+		{"ctrl+shift+enter", "not a valid key"},
+		{"nonsense", "not a valid key"},
+	}
+	for _, tt := range invalid {
+		err := validateSendKey(tt.raw)
+		if err == nil {
+			t.Errorf("validateSendKey(%q) expected error, got nil", tt.raw)
+			continue
+		}
+		if !strings.Contains(err.Error(), tt.wantSub) {
+			t.Errorf("validateSendKey(%q) error = %q, want substring %q", tt.raw, err.Error(), tt.wantSub)
+		}
+	}
+}
+
+func TestLoad_SendKey(t *testing.T) {
+	base := `
+[[accounts]]
+name = "Personal"
+imap = "imap.example.com:993"
+smtp = "smtp.example.com:587"
+user = "me@example.com"
+password = "x"
+from = "Me <me@example.com>"
+`
+	t.Run("alt+enter accepted", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte(base+"\n[ui]\nsend_key = \"Alt+Enter\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load failed: %v", err)
+		}
+		if got := cfg.UI.SendKeyOrDefault(); got != "alt+enter" {
+			t.Errorf("SendKeyOrDefault() = %q, want %q", got, "alt+enter")
+		}
+	})
+
+	t.Run("ctrl+enter rejected at load", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.toml")
+		if err := os.WriteFile(path, []byte(base+"\n[ui]\nsend_key = \"ctrl+enter\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "alt+enter") {
+			t.Errorf("Load(ctrl+enter) err = %v, want helpful alt+enter error", err)
+		}
+	})
+}

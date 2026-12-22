@@ -107,25 +107,40 @@ func TestParseHeaders(t *testing.T) {
 }
 
 func TestParseHeadersIgnoresFencedCodeBlocks(t *testing.T) {
-	input := "# [neomd: to: alice@example.com]\n" +
-		"# [neomd: subject: Real subject]\n" +
-		"\n" +
-		"Here is the compose format:\n" +
-		"\n" +
-		"```markdown\n" +
-		"# [neomd: to: attacker@example.com]\n" +
-		"# [neomd: subject: Hijacked]\n" +
-		"```\n"
+	const example = "# [neomd: to: other@example.com]\n"
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"after text", "Here is the format:\n\n```markdown\n" + example + "```\n"},
+		{"body starts with a fence", "```markdown\n" + example + "```\n"},
+		{"shorter fence inside a longer one", "Text\n\n````\n```\n" + example + "```\n````\n"},
+		{"tildes inside backticks", "Text\n\n```\n~~~\n" + example + "```\n"},
+		{"indented in a list", "- item\n\n    ```\n    " + example + "    ```\n"},
+		{"CRLF", "```\r\n# [neomd: to: other@example.com]\r\n```\r\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := ParseHeadersStrict("# [neomd: to: alice@example.com]\n" + tt.body)
+			if p.To != "alice@example.com" {
+				t.Errorf("To = %q, want alice@example.com", p.To)
+			}
+			// The last newline is not kept.
+			if want := strings.TrimSuffix(tt.body, "\n"); p.Body != want {
+				t.Errorf("Body = %q, want %q", p.Body, want)
+			}
+			if len(p.InvalidLines) != 0 {
+				t.Errorf("InvalidLines = %v, want none", p.InvalidLines)
+			}
+		})
+	}
 
-	to, _, _, _, subject, body := ParseHeaders(input)
-	if to != "alice@example.com" {
-		t.Errorf("to = %q, want alice@example.com", to)
-	}
-	if subject != "Real subject" {
-		t.Errorf("subject = %q, want Real subject", subject)
-	}
-	if !strings.Contains(body, "# [neomd: to: attacker@example.com]") {
-		t.Errorf("fenced example header was stripped from body:\n%s", body)
+	// Outside a fence a misplaced header is still reported.
+	for _, body := range []string{"```\ncode\n```\n" + example, "```code``` inline\n" + example} {
+		p := ParseHeadersStrict("# [neomd: to: alice@example.com]\n" + body)
+		if len(p.InvalidLines) != 1 {
+			t.Errorf("body %q: InvalidLines = %v, want one", body, p.InvalidLines)
+		}
 	}
 }
 
@@ -376,4 +391,140 @@ func TestCommand_QuotedEditorGoesThroughShell(t *testing.T) {
 			t.Errorf("Args[%d] = %q, want %q", i, cmd.Args[i], want[i])
 		}
 	}
+}
+
+// TestPreludeFromFirst pins the header order: from leads (matching the
+// pre-send screen), then to, cc, bcc, subject.
+func TestPreludeFromFirst(t *testing.T) {
+	got := Prelude("a@x.com", "c@x.com", "b@x.com", "Me <me@x.com>", "Hi", "")
+	want := "# [neomd: from: Me <me@x.com>]\n" +
+		"# [neomd: to: a@x.com]\n" +
+		"# [neomd: cc: c@x.com]\n" +
+		"# [neomd: bcc: b@x.com]\n" +
+		"# [neomd: subject: Hi]\n\n"
+	if got != want {
+		t.Errorf("Prelude order:\ngot  %q\nwant %q", got, want)
+	}
+	// Without from, to stays first.
+	if got := Prelude("a@x.com", "", "", "", "Hi", ""); !strings.HasPrefix(got, "# [neomd: to: a@x.com]\n") {
+		t.Errorf("no-from prelude should start with to: %q", got)
+	}
+}
+
+func TestParseHeadersStrict(t *testing.T) {
+	t.Run("empty header value without trailing space is stripped cleanly", func(t *testing.T) {
+		raw := "# [neomd: to: alice@example.com]\n# [neomd: cc:]\n# [neomd: bcc: ]\n# [neomd: subject: Hi]\n\nHello\n"
+		p := ParseHeadersStrict(raw)
+		if len(p.InvalidLines) != 0 {
+			t.Fatalf("unexpected invalid lines: %+v", p.InvalidLines)
+		}
+		if p.To != "alice@example.com" || p.CC != "" || p.BCC != "" || p.Subject != "Hi" {
+			t.Errorf("parsed = %+v", p)
+		}
+		if strings.Contains(p.Body, "neomd:") {
+			t.Errorf("header leaked into body: %q", p.Body)
+		}
+	})
+
+	t.Run("multiple cc lines are comma-joined", func(t *testing.T) {
+		raw := "# [neomd: to: a@x.com]\n# [neomd: cc: b@x.com]\n# [neomd: cc: c@x.com]\n# [neomd: subject: Hi]\n\nBody\n"
+		p := ParseHeadersStrict(raw)
+		if len(p.InvalidLines) != 0 {
+			t.Fatalf("unexpected invalid lines: %+v", p.InvalidLines)
+		}
+		if p.CC != "b@x.com, c@x.com" {
+			t.Errorf("CC = %q, want %q", p.CC, "b@x.com, c@x.com")
+		}
+	})
+
+	t.Run("unknown key and missing bracket recorded in InvalidLines and stripped from body", func(t *testing.T) {
+		raw := "# [neomd: to: a@x.com]\n# [neomd: ccc: b@x.com]\n# [neomd: bcc: c@x.com\n# [neomd: subject: Hi]\n\nReal body\n"
+		p := ParseHeadersStrict(raw)
+		if len(p.InvalidLines) != 2 {
+			t.Fatalf("InvalidLines = %+v, want 2 entries", p.InvalidLines)
+		}
+		if !strings.Contains(p.InvalidLines[0].Reason, `unknown header "ccc"`) {
+			t.Errorf("first error = %+v", p.InvalidLines[0])
+		}
+		if !strings.Contains(p.InvalidLines[1].Reason, "missing closing ']'") {
+			t.Errorf("second error = %+v", p.InvalidLines[1])
+		}
+		if strings.Contains(p.Body, "ccc:") || strings.Contains(p.Body, "c@x.com") {
+			t.Errorf("invalid header line leaked into body: %q", p.Body)
+		}
+		if !strings.Contains(p.Body, "Real body") {
+			t.Errorf("body lost: %q", p.Body)
+		}
+	})
+
+	t.Run("neomd-like line inside email body is ignored", func(t *testing.T) {
+		raw := "# [neomd: to: real@example.com]\n# [neomd: subject: Docs]\n\nHere is an example:\n```markdown\n# [neomd: to: fake@example.com]\n# [neomd: typo: x]\n```\n"
+		p := ParseHeadersStrict(raw)
+		if len(p.InvalidLines) != 0 {
+			t.Fatalf("body code block must not trigger invalid headers: %+v", p.InvalidLines)
+		}
+		if p.To != "real@example.com" {
+			t.Errorf("body code block overwrote To: %q", p.To)
+		}
+		if !strings.Contains(p.Body, "# [neomd: to: fake@example.com]") {
+			t.Errorf("body code block was stripped: %q", p.Body)
+		}
+	})
+
+	t.Run("duplicate from or subject flagged", func(t *testing.T) {
+		raw := "# [neomd: from: a@x.com]\n# [neomd: from: b@x.com]\n# [neomd: to: c@x.com]\n# [neomd: subject: One]\n# [neomd: subject: Two]\n\nBody\n"
+		p := ParseHeadersStrict(raw)
+		if len(p.InvalidLines) != 2 {
+			t.Fatalf("InvalidLines = %+v, want 2", p.InvalidLines)
+		}
+	})
+}
+
+func TestReplyAndForwardPreludeWithBCC(t *testing.T) {
+	rep := ReplyPreludeWithBCC("a@x.com", "c@x.com", "archive@x.com", "Re: Hi", "Me <me@x.com>", "Alice", time.Time{}, "hello")
+	if !strings.Contains(rep, "# [neomd: bcc: archive@x.com]\n") {
+		t.Errorf("ReplyPreludeWithBCC missing bcc line:\n%s", rep)
+	}
+	fwd := ForwardPreludeWithBCC("archive@x.com", "Hi", "Me <me@x.com>", "Alice", "2026-01-01", "me@x.com", "hello")
+	if !strings.Contains(fwd, "# [neomd: bcc: archive@x.com]\n") {
+		t.Errorf("ForwardPreludeWithBCC missing bcc line:\n%s", fwd)
+	}
+}
+
+func TestParseHeadersStrict_MisplacedHeaderBelowBody(t *testing.T) {
+	t.Run("header line below body is flagged and stripped to prevent leak", func(t *testing.T) {
+		raw := "# [neomd: to: alice@example.com]\n# [neomd: subject: Hi]\n\nHello Alice,\n\n# [neomd: bcc: secret@example.com]\n# [neomd: cc: boss@example.com]\n"
+		p := ParseHeadersStrict(raw)
+		if p.CC != "" || p.BCC != "" {
+			t.Errorf("misplaced headers must not be silently applied: cc=%q bcc=%q", p.CC, p.BCC)
+		}
+		if len(p.InvalidLines) != 2 {
+			t.Fatalf("InvalidLines = %+v, want 2 misplaced headers", p.InvalidLines)
+		}
+		if !strings.Contains(p.InvalidLines[0].Reason, "top of the file") {
+			t.Errorf("reason = %q, want mention of top of the file", p.InvalidLines[0].Reason)
+		}
+		if strings.Contains(p.Body, "secret@example.com") || strings.Contains(p.Body, "boss@example.com") {
+			t.Errorf("misplaced header leaked into body:\n%s", p.Body)
+		}
+		if !strings.Contains(p.Body, "Hello Alice,") {
+			t.Errorf("real body lost:\n%s", p.Body)
+		}
+	})
+
+	t.Run("quoted reply and fenced code block examples stay intact", func(t *testing.T) {
+		raw := "# [neomd: to: alice@example.com]\n# [neomd: subject: Docs]\n\n" +
+			"Quoted example:\n> # [neomd: bcc: quoted@example.com]\n\n" +
+			"```markdown\n# [neomd: cc: fenced@example.com]\n```\n\n" +
+			"~~~\n# [neomd: to: tilde@example.com]\n~~~\n"
+		p := ParseHeadersStrict(raw)
+		if len(p.InvalidLines) != 0 {
+			t.Fatalf("quoted/fenced lines must not be flagged: %+v", p.InvalidLines)
+		}
+		for _, want := range []string{"quoted@example.com", "fenced@example.com", "tilde@example.com"} {
+			if !strings.Contains(p.Body, want) {
+				t.Errorf("body lost %q:\n%s", want, p.Body)
+			}
+		}
+	})
 }

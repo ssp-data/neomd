@@ -714,3 +714,103 @@ func TestHardening_Workflow_ReplySignatureAboveQuote(t *testing.T) {
 		t.Error("marker or placeholder delivered in HTML")
 	}
 }
+
+// Deleting `# [neomd: cc: ...]` and `# [neomd: bcc: ...]` (including auto_bcc
+// pre-populated in the prelude) in Neovim must genuinely remove them from both
+// headers and SMTP RCPT TO — and adding `# [neomd: cc: ...]` / `# [neomd: bcc: ...]`
+// in a reply must deliver to the newly added recipients. A typo in a header or
+// address must block sending on pre-send so nothing reaches the wire until fixed.
+func TestHardening_Workflow_EditorHeaderEditsAndValidation(t *testing.T) {
+	addr, rec := startFakeSMTP(t)
+	cfg := &config.Config{
+		Accounts: []config.AccountConfig{
+			{Name: "Personal", User: "login@provider.example", Password: "pw",
+				From: "Simon Späti <simon@ssp.sh>", SMTP: addr},
+		},
+		AutoBCC: "archive@sspaeti.com",
+		Folders: config.FoldersConfig{Sent: "Sent"},
+	}
+	m := Model{
+		cfg:      cfg,
+		accounts: cfg.ActiveAccounts(),
+		openEmail: &imap.Email{
+			UID:       99,
+			Folder:    "INBOX",
+			From:      "Alice <alice@client.example>",
+			To:        "Simon Späti <simon@ssp.sh>",
+			CC:        "drop-me@client.example",
+			Subject:   "Neue Mieterin in den Büros",
+			MessageID: "<orig-99@client.example>",
+		},
+		openBody: "Hi Simon, see details.",
+		width:    100,
+	}
+
+	// Step 1: reply-all puts both CC and auto_bcc into the compose file prelude.
+	before := listComposeFiles(t)
+	mm, _ := m.launchReplyWithCC("", true)
+	m = mm.(Model)
+	composePath := newestComposeFile(t, before)
+	defer os.Remove(composePath)
+
+	rawBytes, err := os.ReadFile(composePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := string(rawBytes)
+	if !strings.Contains(orig, "# [neomd: cc: drop-me@client.example]\n") {
+		t.Fatalf("reply-all prelude missing cc:\n%s", orig)
+	}
+	if !strings.Contains(orig, "# [neomd: bcc: archive@sspaeti.com]\n") {
+		t.Fatalf("reply-all prelude missing auto_bcc:\n%s", orig)
+	}
+
+	// Step 2: user deletes CC and auto_bcc, and introduces a typo header.
+	broken := strings.Replace(orig, "# [neomd: cc: drop-me@client.example]\n", "# [neomd: ccc: added-cc@client.example]\n", 1)
+	broken = strings.Replace(broken, "# [neomd: bcc: archive@sspaeti.com]\n", "", 1)
+	broken += "\nLooks good!\n"
+	mm, _ = m.Update(parseEditorDone(broken, false, "", "", "", "", ""))
+	m = mm.(Model)
+	if m.state != statePresend {
+		t.Fatalf("state = %v, want statePresend", m.state)
+	}
+	// Send must be blocked while the typo header exists.
+	mm, cmd := m.Update(pressEnter())
+	m = mm.(Model)
+	if cmd != nil || m.state != statePresend {
+		t.Fatal("send must be blocked when malformed # [neomd: ccc: ...] header exists")
+	}
+
+	// Step 3: user presses e (re-edit), fixes ccc -> cc, saves, and sends.
+	reopenContent := m.presendPrelude(m.pendingSend) + m.pendingSend.body
+	fixed := strings.Replace(reopenContent, "# [neomd: ccc: added-cc@client.example]", "# [neomd: cc: added-cc@client.example]", 1)
+	mm, _ = m.Update(parseEditorDone(fixed, false, "", "", "", "", ""))
+	m = mm.(Model)
+	mm, cmd = m.Update(pressEnter())
+	m = mm.(Model)
+	findSendDone(t, runCmds(t, cmd))
+
+	_, _, rcpt, data := rec.snapshot()
+	wantRcpt := map[string]bool{
+		"alice@client.example":    true,
+		"added-cc@client.example": true,
+	}
+	if len(rcpt) != len(wantRcpt) {
+		t.Fatalf("RCPT TO = %v, want only alice + added-cc (drop-me and deleted auto_bcc must be absent)", rcpt)
+	}
+	for _, r := range rcpt {
+		if !wantRcpt[r] {
+			t.Errorf("unexpected RCPT recipient %q", r)
+		}
+	}
+	w := parseWire(t, data)
+	if len(w.cc) != 1 || w.cc[0] != "added-cc@client.example" {
+		t.Errorf("Cc = %v, want [added-cc@client.example]", w.cc)
+	}
+	if wireHasHeader(w.rawHead, "Bcc") {
+		t.Error("Bcc leaked on wire")
+	}
+	if strings.Contains(w.plain, "ccc:") || strings.Contains(w.html, "ccc:") {
+		t.Error("malformed header leaked into delivered body")
+	}
+}

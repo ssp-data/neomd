@@ -261,13 +261,25 @@ func (c *Client) withConnRetry(ctx context.Context, fn func(*imapclient.Client) 
 func (c *Client) withConnRetryable(ctx context.Context, fn func(*imapclient.Client) error, retry bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if cerr := ctxErr(ctx); cerr != nil {
+		return cerr // expired while waiting for the lock: leave the healthy conn alone
+	}
 	if err := c.connect(ctx); err != nil {
 		return err
 	}
 	// After 2+ minutes of inactivity (e.g. laptop suspend/resume),
 	// probe the connection with NOOP before running the real operation.
 	if !c.lastActivity.IsZero() && time.Since(c.lastActivity) > 2*time.Minute {
-		if err := c.conn.Noop().Wait(); err != nil {
+		stopNoop := closeOnDone(ctx, c.conn)
+		err := c.conn.Noop().Wait()
+		stopNoop()
+		if cerr := ctxErr(ctx); cerr != nil {
+			_ = c.conn.Close()
+			c.conn = nil
+			c.selectedMailbox = ""
+			return cerr
+		}
+		if err != nil {
 			_ = c.conn.Close()
 			c.conn = nil
 			c.selectedMailbox = ""
@@ -276,7 +288,18 @@ func (c *Client) withConnRetryable(ctx context.Context, fn func(*imapclient.Clie
 			}
 		}
 	}
-	if err := fn(c.conn); err != nil {
+	stop := closeOnDone(ctx, c.conn)
+	err := fn(c.conn)
+	stop()
+	if err != nil {
+		if cerr := ctxErr(ctx); cerr != nil {
+			// The deadline closed the socket under fn: drop the dead
+			// connection and report the timeout, never retry.
+			_ = c.conn.Close()
+			c.conn = nil
+			c.selectedMailbox = ""
+			return cerr
+		}
 		if isNetErr(err) {
 			_ = c.conn.Close()
 			c.conn = nil
@@ -302,6 +325,32 @@ func (c *Client) withConnRetryable(ctx context.Context, fn func(*imapclient.Clie
 	}
 	c.lastActivity = time.Now()
 	return nil
+}
+
+// closeOnDone closes conn if ctx ends before the returned stop is called.
+// go-imap v2's Wait() takes no context, so closing the socket is the only
+// way to unblock a command stuck on a hung server or dead connection.
+func closeOnDone(ctx context.Context, conn *imapclient.Client) (stop func()) {
+	if ctx == nil || ctx.Done() == nil {
+		return func() {}
+	}
+	stopped := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopped:
+		}
+	}()
+	return func() { close(stopped) }
+}
+
+// ctxErr is ctx.Err() tolerating the nil ctx many callers pass.
+func ctxErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
 }
 
 func (c *Client) selectMailbox(mailbox string) error {
@@ -787,6 +836,9 @@ func (c *Client) SearchAllFolders(ctx context.Context, folders []string, query s
 	var all []Email
 	for _, folder := range folders {
 		emails, err := c.SearchMessages(ctx, folder, query)
+		if cerr := ctxErr(ctx); cerr != nil {
+			return all, cerr
+		}
 		if err != nil {
 			// Skip folders that fail (e.g. don't exist on this server)
 			continue

@@ -22,6 +22,12 @@ func ClassifyForScreen(screener *Screener, emails []imap.Email, folderCfg config
 		return nil, err
 	}
 
+	// Re-read the lists if another instance (second TUI, Syncthing, manual
+	// edit) changed them since we loaded — classifying against stale lists
+	// would move freshly approved senders back to ToScreen. On a read error
+	// keep the last good lists rather than skipping the pass.
+	_, _ = screener.Refresh()
+
 	inboxFolder := folderCfg.Inbox
 	var moves []ScreenMove
 	for i := range emails {

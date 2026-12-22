@@ -734,3 +734,46 @@ func TestHardening_DraftRoundTrip_InlineImageAndAttachment(t *testing.T) {
 		t.Errorf("second cycle drifted: body equal=%v attachments=%d", got2 == body, len(atts2))
 	}
 }
+
+// Sent-folder archiving attaches Bcc via smtp.WithBCCHeader ONLY after SMTP
+// delivery succeeds: the original wire bytes must stay untouched (Bcc-free),
+// the Sent copy must parse cleanly with the Bcc address intact, and CRLF in
+// Bcc must never inject extra headers.
+func TestHardening_WithBCCHeader_PreservesWireBytesAndSanitizes(t *testing.T) {
+	raw, err := smtp.BuildMessage("Simon <simon@ssp.sh>", "alice@client.example", "cc@client.example", "Subject", "Hello", nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	origCopy := append([]byte(nil), raw...)
+
+	sentRaw := smtp.WithBCCHeader(raw, "Simon Späti <hidden@archive.example>\r\nX-Injected: evil")
+
+	// Original wire bytes must be byte-for-byte unchanged and strictly Bcc-free.
+	if !bytes.Equal(raw, origCopy) {
+		t.Fatal("WithBCCHeader mutated the SMTP wire bytes in place")
+	}
+	origPM := parseBuilt(t, raw)
+	if hasHeaderLine(origPM.rawHead, "Bcc:") {
+		t.Fatal("original SMTP wire bytes must never carry Bcc")
+	}
+
+	// Sent copy carries Bcc cleanly and blocks CRLF header injection.
+	sentPM := parseBuilt(t, sentRaw)
+	if !hasHeaderLine(sentPM.rawHead, "Bcc:") {
+		t.Fatalf("Sent copy missing Bcc header:\n%s", sentPM.rawHead)
+	}
+	if hasHeaderLine(sentPM.rawHead, "X-Injected:") {
+		t.Fatalf("CRLF in Bcc injected header:\n%s", sentPM.rawHead)
+	}
+	if !strings.Contains(sentPM.rawHead, "hidden@archive.example") {
+		t.Errorf("Sent copy Bcc lost address:\n%s", sentPM.rawHead)
+	}
+	if !strings.Contains(sentPM.plain, "Hello") || !strings.Contains(sentPM.html, "Hello") {
+		t.Errorf("Sent copy body corrupted: plain=%q html=%q", sentPM.plain, sentPM.html)
+	}
+
+	// Empty Bcc is a no-op.
+	if got := smtp.WithBCCHeader(raw, "   "); !bytes.Equal(got, raw) {
+		t.Error("empty Bcc must leave bytes unchanged")
+	}
+}

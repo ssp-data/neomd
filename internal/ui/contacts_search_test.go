@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"context"
 	"path/filepath"
 	"reflect"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/sspaeti/neomd/internal/contacts"
+	"github.com/sspaeti/neomd/internal/imap"
 )
 
 func testStore(t *testing.T) *contacts.Store {
@@ -78,5 +80,33 @@ func TestContactsPickerFilterAndSelect(t *testing.T) {
 	res := mm2.(Model)
 	if res.state != stateCompose || res.compose.to.Value() != "lnachname@domain.io" {
 		t.Errorf("enter: state=%v to=%q", res.state, res.compose.to.Value())
+	}
+}
+
+// A running space-/ search is cancelled by esc and by ctrl+c (which must not
+// quit), and its late result message is dropped.
+func TestIMAPSearch_EscAndCtrlCCancel(t *testing.T) {
+	for _, k := range []tea.KeyMsg{{Type: tea.KeyEsc}, {Type: tea.KeyCtrlC}} {
+		m := instantModel(t, 3)
+		m.clients = []*imap.Client{imap.New(imap.Config{})}
+		_ = m.startIMAPSearch("exasol") // cmd not run: no network
+		if !m.loading || m.imapSearchCancel == nil {
+			t.Fatalf("%s: setup: search should be running", k)
+		}
+		stale := m.imapSearchSeq
+		res, cmd := m.updateInbox(k)
+		mm := res.(Model)
+		if cmd != nil {
+			if _, quit := cmd().(tea.QuitMsg); quit {
+				t.Fatalf("%s quit the app instead of cancelling the search", k)
+			}
+		}
+		if mm.loading || mm.imapSearchCancel != nil || mm.status != "Search cancelled" {
+			t.Fatalf("%s: loading=%v cancel=%v status=%q", k, mm.loading, mm.imapSearchCancel != nil, mm.status)
+		}
+		res, _ = mm.handleIMAPSearchResult(imapSearchResultMsg{query: "exasol", err: context.Canceled, seq: stale})
+		if got := res.(*Model); got.isError || got.status != "Search cancelled" {
+			t.Fatalf("%s: stale result not dropped: status=%q", k, got.status)
+		}
 	}
 }

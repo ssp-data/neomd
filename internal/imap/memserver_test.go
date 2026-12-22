@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	goimap "github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
 	"github.com/emersion/go-imap/v2/imapserver"
 	"github.com/emersion/go-imap/v2/imapserver/imapmemserver"
 )
@@ -402,5 +404,50 @@ func TestMem_FetchMoreHeaders_SkipsLoadedAndPicksNewestRemaining(t *testing.T) {
 	rest, err := cli.FetchMoreHeaders(context.Background(), "INBOX", 2, loaded)
 	if err != nil || len(rest) != 0 {
 		t.Errorf("after all loaded: %v, %v; want empty", uidsOf(rest), err)
+	}
+}
+
+// A command whose Wait() never returns (IDLE stands in for a hung server or
+// dead socket) must be unblocked by the ctx deadline: withConnRetry closes the
+// connection, returns the ctx error, and the next operation reconnects.
+func TestMem_WithConnRetry_DeadlineUnblocksHungWait(t *testing.T) {
+	cli, user := startMemIMAP(t)
+	seedMessage(t, user, "INBOX", "exasol", false)
+	if _, err := cli.SearchMessages(context.Background(), "INBOX", "exasol"); err != nil {
+		t.Fatal(err) // connect first so the hang is in fn, not in dial
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := cli.withConnRetry(ctx, func(conn *imapclient.Client) error {
+		idle, err := conn.Idle()
+		if err != nil {
+			return err
+		}
+		return idle.Wait() // blocks until the connection is closed
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("hung Wait not unblocked by deadline (took %s)", d)
+	}
+
+	got, err := cli.SearchMessages(context.Background(), "INBOX", "exasol")
+	if err != nil || len(got) != 1 {
+		t.Fatalf("search after timeout: got %d emails, err %v; want 1, nil", len(got), err)
+	}
+}
+
+// SearchAllFolders reports an expired ctx instead of swallowing it as a
+// per-folder failure (which would render as "no results").
+func TestMem_SearchAllFolders_ReportsCtxError(t *testing.T) {
+	cli, user := startMemIMAP(t)
+	seedMessage(t, user, "INBOX", "exasol", false)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := cli.SearchAllFolders(ctx, []string{"INBOX", "Archive"}, "exasol"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 }

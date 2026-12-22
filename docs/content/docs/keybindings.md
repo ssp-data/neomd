@@ -23,7 +23,7 @@ To update both the help overlay and this document at once, edit that file and ru
 | `G` | jump to bottom |
 | `enter / l` | open email |
 | `h / q / esc` | back to inbox (from reader) |
-| `h / esc  (inbox)` | back one level — clear marks, close a temporary view (Search / Thread / Sender / Merged) or clear the / filter and z unread-only |
+| `h / esc  (inbox)` | back one level — clear marks, close a temporary view (Search / Thread / Sender / Merged) or clear the / filter and Z unread-only |
 | `?` | toggle help overlay (type to filter) |
 
 
@@ -64,6 +64,8 @@ To update both the help overlay and this document at once, edit that file and ru
 | `A` | archive (move to Archive, no screener update) |
 | `B` | move to Work/business (no screener update, if configured) |
 | `S` | dry-run screen inbox (loaded emails), then y/n |
+| `za` | ToScreen: collapse/expand the recipient group under the cursor (grouped by To address) |
+| `enter / l  (on group header)` | ToScreen: collapse/expand that recipient group |
 
 
 ### Move  (marked or cursor, no screener update)
@@ -100,7 +102,7 @@ To update both the help overlay and this document at once, edit that file and ru
 | Key | Action |
 |-----|--------|
 | `<space>1 … <space>9` | jump to folder tab by number (Inbox=1, ToScreen=2, …) |
-| `<space>/` | IMAP search ALL emails on server (From + Subject) |
+| `<space>/` | IMAP search ALL emails on server (From + Subject); esc / ctrl+c cancels a running search, 30s timeout |
 | `<space>c` | contacts picker — browse harvested + [contacts] file names; / filter, y copy address, Y copy "Name <addr>", enter compose to contact |
 | `<space>S` | scan current folder for spy pixels (skips already scanned) |
 | `<space>t` | tag picker — enter toggles an IMAP keyword tag on marked/cursor email(s) ([tags] enabled = false turns it off); a new tag, / find, chips show before the subject; f filters the list to emails with that tag (any of several), F clears — the filter stays on across folders until esc; D deletes a tag (asks y/n, then removes it from every email in all folders of the account); <space>t again or esc closes |
@@ -157,7 +159,7 @@ To update both the help overlay and this document at once, edit that file and ru
 | `p  (pre-send)` | preview email in $BROWSER (images rendered, same as recipient sees) |
 | `e  (pre-send)` | re-open editor to edit body |
 | `i  (pre-send)` | AI handoff — write draft to temp file, spawn [ai].command (default `claude`; quit the tool to return to neomd, edits round-trip back) |
-| `enter  (pre-send)` | confirm and send |
+| `enter  (pre-send)` | confirm and send (configurable via [ui].send_key, e.g. "alt+enter") |
 | `1-9  (reader)` | download attachment N to ~/Downloads and open with xdg-open |
 | `space+1-0  (reader)` | open link 1-10 in $BROWSER (0 = 10th link) |
 | `space+l11-99  (reader)` | open link 11-99 in $BROWSER (e.g. space+l26 for [26]) |
@@ -212,7 +214,7 @@ To update both the help overlay and this document at once, edit that file and ru
 | Key | Action |
 |-----|--------|
 | `/` | filter loaded emails (From + Subject, in-memory) |
-| `z` | toggle unread-only view (zoomed out/zero inbox) |
+| `Z` | toggle unread-only view (zoomed out/zero inbox) |
 | `<space>/  or  :search` | IMAP search ALL emails on server (From + Subject) |
 | `?` | toggle this help |
 | `q` | quit  (from inbox) |

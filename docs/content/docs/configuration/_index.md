@@ -54,7 +54,8 @@ oauth2_redirect_port = 8085          # optional; local callback port (default 80
 store_sent_drafts_in_sending_account = false  # default: Sent/Drafts stay in the first IMAP account
 auto_bcc = ""       # default: "" = disabled. Set to "addr@example.com" or "Name <addr@example.com>"
                      # to BCC every outgoing email to that address (e.g. an external archive).
-                     # Shown in the composer and pre-send review so it's never a silent BCC.
+                     # Pre-populated into the editor prelude and shown on pre-send; delete the
+                     # `# [neomd: bcc: ...]` line in the editor to omit it for a single email.
 default_from = ""  # default: "" = new composes/no-match replies use the first [[accounts]] block.
                     # Set to an address (e.g. "simon@ssp.sh") to default the From
                     # field to a different account or [[senders]] alias without
@@ -86,6 +87,12 @@ feed         = "~/.config/neomd/lists/feed.txt"
 papertrail   = "~/.config/neomd/lists/papertrail.txt"
 spam         = "~/.config/neomd/lists/spam.txt"
 
+# [screener.groups]        # optional: ToScreen grouped by recipient address (see Screener docs)
+# enabled = true          # default true; false = flat ToScreen list
+# order = ["inquiries@example.com", "simon@example.com", "*@example.org"]
+# default (unset): accounts' from + alternative_emails, [[senders]], root alternative_emails
+#                  in config order → other addresses A–Z → "other" last
+
 [folders]
 inbox        = "INBOX"
 sent         = "Sent"
@@ -115,6 +122,7 @@ bulk_progress_threshold = 10    # show progress counter for batch operations lar
 instant_folder_switch = true    # show the last-seen list at once on Tab and refresh behind it (↻); false = spinner on every switch
 draft_backup_count      = 20    # rolling compose backups in ~/.cache/neomd/drafts/ (default 20, -1 = disabled)
 mark_as_read_after_secs = 7     # seconds in reader before marking as read; 0 = immediate (default 7)
+send_key                = "enter" # key on pre-send that sends the email; set e.g. "alt+enter", "S", or "ctrl+s" to prevent accidental sends ("ctrl+enter" is not supported by Bubble Tea v1)
 signature   = """**Your Name**
 Your Title, Your Company
 
