@@ -106,6 +106,44 @@ func TestParseHeaders(t *testing.T) {
 	}
 }
 
+func TestParseHeadersIgnoresFencedCodeBlocks(t *testing.T) {
+	const example = "# [neomd: to: other@example.com]\n"
+	tests := []struct {
+		name string
+		body string
+	}{
+		{"after text", "Here is the format:\n\n```markdown\n" + example + "```\n"},
+		{"body starts with a fence", "```markdown\n" + example + "```\n"},
+		{"shorter fence inside a longer one", "Text\n\n````\n```\n" + example + "```\n````\n"},
+		{"tildes inside backticks", "Text\n\n```\n~~~\n" + example + "```\n"},
+		{"indented in a list", "- item\n\n    ```\n    " + example + "    ```\n"},
+		{"CRLF", "```\r\n# [neomd: to: other@example.com]\r\n```\r\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := ParseHeadersStrict("# [neomd: to: alice@example.com]\n" + tt.body)
+			if p.To != "alice@example.com" {
+				t.Errorf("To = %q, want alice@example.com", p.To)
+			}
+			// The last newline is not kept.
+			if want := strings.TrimSuffix(tt.body, "\n"); p.Body != want {
+				t.Errorf("Body = %q, want %q", p.Body, want)
+			}
+			if len(p.InvalidLines) != 0 {
+				t.Errorf("InvalidLines = %v, want none", p.InvalidLines)
+			}
+		})
+	}
+
+	// Outside a fence a misplaced header is still reported.
+	for _, body := range []string{"```\ncode\n```\n" + example, "```code``` inline\n" + example} {
+		p := ParseHeadersStrict("# [neomd: to: alice@example.com]\n" + body)
+		if len(p.InvalidLines) != 1 {
+			t.Errorf("body %q: InvalidLines = %v, want one", body, p.InvalidLines)
+		}
+	}
+}
+
 func TestPrelude(t *testing.T) {
 	tests := []struct {
 		name              string

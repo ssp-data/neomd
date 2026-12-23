@@ -219,6 +219,8 @@ func ParseHeadersStrict(raw string) ParsedHeaders {
 	var kept []string
 	inHeader := true
 	inFence := false
+	var fenceChar byte
+	var fenceLen int
 
 	joinAddr := func(cur, add string) string {
 		if add == "" {
@@ -235,12 +237,17 @@ func ParseHeadersStrict(raw string) ParsedHeaders {
 		if !inHeader {
 			// Track fenced code blocks and skip quoted replies so examples of
 			// `# [neomd: ...]` inside code or quotes stay intact in the body.
-			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-				inFence = !inFence
+			if inFence {
+				inFence = !closesMarkdownFence(trimmed, fenceChar, fenceLen)
 				kept = append(kept, line)
 				continue
 			}
-			if !inFence && !strings.HasPrefix(trimmed, ">") && isNeomdHeaderAttempt(trimmed) {
+			if c, n, ok := markdownFenceStart(trimmed); ok {
+				inFence, fenceChar, fenceLen = true, c, n
+				kept = append(kept, line)
+				continue
+			}
+			if !strings.HasPrefix(trimmed, ">") && isNeomdHeaderAttempt(trimmed) {
 				res.InvalidLines = append(res.InvalidLines, InvalidHeaderLine{
 					Line:   trimmed,
 					Reason: "header must be at the top of the file (move above the body)",
@@ -315,7 +322,11 @@ func ParseHeadersStrict(raw string) ParsedHeaders {
 			})
 			continue
 		}
+		// First body line: it may itself open a fenced code block.
 		inHeader = false
+		if c, n, ok := markdownFenceStart(trimmed); ok {
+			inFence, fenceChar, fenceLen = true, c, n
+		}
 		kept = append(kept, line)
 	}
 	res.Body = strings.Join(kept, "\n")
@@ -332,6 +343,37 @@ func isNeomdHeaderAttempt(trimmed string) bool {
 	rest := strings.TrimLeft(trimmed[1:], " \t")
 	low := strings.ToLower(rest)
 	return strings.HasPrefix(low, "[neomd:") || strings.HasPrefix(low, "[neomd ") || low == "[neomd]"
+}
+
+// markdownFenceStart reports the fence character and length when a trimmed line
+// opens a fenced code block: at least three backticks or tildes. A backtick
+// fence cannot have another backtick later on the line; that is inline code.
+func markdownFenceStart(trimmed string) (byte, int, bool) {
+	if trimmed == "" || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, false
+	}
+	c := trimmed[0]
+	n := fenceRun(trimmed, c)
+	if n < 3 || (c == '`' && strings.IndexByte(trimmed[n:], c) >= 0) {
+		return 0, 0, false
+	}
+	return c, n, true
+}
+
+// closesMarkdownFence reports whether a trimmed line closes an open fence: only
+// the fence character, at least as many as in the opening fence.
+func closesMarkdownFence(trimmed string, c byte, minLen int) bool {
+	n := fenceRun(trimmed, c)
+	return n >= minLen && n == len(trimmed)
+}
+
+// fenceRun counts the leading c characters in s.
+func fenceRun(s string, c byte) int {
+	n := 0
+	for n < len(s) && s[n] == c {
+		n++
+	}
+	return n
 }
 
 func quoteLines(body string) string {
