@@ -2974,10 +2974,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.inbox.Width() == 0 {
 			m.inbox = newInboxList(msg.Width, listH, m.cfg.Folders.Sent, m.cfg.Folders.Drafts)
+			applyListKeymap(&m.inbox, m.keys)
 		} else {
 			m.inbox.SetSize(msg.Width, listH)
 		}
 		m.reader = newReader(msg.Width, msg.Height-3)
+		applyViewportKeymap(&m.reader, m.keys)
 		m.compose.setWidth(msg.Width)
 		return m, nil
 

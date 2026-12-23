@@ -55,6 +55,23 @@ func newReader(width, height int) viewport.Model {
 	return vp
 }
 
+// applyViewportKeymap wires the resolved Keymap into the reader's bubbles
+// viewport — the line scrolls (j/k) and half-page scrolls (d/u) are the
+// viewport's own keymap. Nil Keymap is a no-op (bubbles defaults).
+// The viewport's PageUp/PageDown extras ("space"/"b"/"f"/"pgup"/"pgdn")
+// are unreachable or latent here — "space" is the pending-chord prefix and
+// "f" is forward, both intercepted by the reader dispatch before the
+// viewport sees a key — so they are left at bubbles defaults.
+func applyViewportKeymap(v *viewport.Model, km *Keymap) {
+	if km == nil {
+		return
+	}
+	v.KeyMap.Up.SetKeys(km.KeysFor(CtxReader, "move_up")...)
+	v.KeyMap.Down.SetKeys(km.KeysFor(CtxReader, "move_down")...)
+	v.KeyMap.HalfPageUp.SetKeys(km.KeysFor(CtxReader, "page_up")...)
+	v.KeyMap.HalfPageDown.SetKeys(km.KeysFor(CtxReader, "page_down")...)
+}
+
 // numberLinks replaces [text](url) in markdown with [text [N]](url) so glamour
 // renders the link number inline where the link appears in the body.
 func numberLinks(body string, links []emailLink) string {

@@ -408,6 +408,34 @@ func newInboxList(width, height int, sentFolder, draftFolder string) list.Model 
 	return l
 }
 
+// applyListKeymap wires the resolved Keymap into the bubbles list widget —
+// the movement keys (j/k, d/u, pgup/pgdn) are the list's own keymap, not
+// part of neomutd's dispatch, so rebinding them means telling the widget
+// which keys it should treat as its movement bindings. Nil Keymap is a
+// no-op: hand-built test models keep the bubbles defaults, which is what
+// the bindings were before the [keys] block existed.
+//
+// Ghost policy (route a): GoToStart ("g") and GoToEnd ("G") are DISABLED —
+// "g" is the goto-chord prefix and "G" is the inbox dispatch, so the
+// bubbles defaults could never fire and would resurrect stale keys if the
+// user rebound those actions. PrevPage/NextPage are re-bound to pgup/pgdn
+// explicitly: the bubbles defaults ("b"/"f") were latent fallthrough
+// bindings that contradicted the config ("f" is forward).
+func applyListKeymap(l *list.Model, km *Keymap) {
+	if km == nil {
+		return
+	}
+	// The list widget only owns the line movement: half-page and more are
+	// intercepted by the inbox dispatch (actPageDown/Up), so they never
+	// reach the list's key handler.
+	l.KeyMap.CursorUp.SetKeys(km.KeysFor(CtxInbox, "move_up")...)
+	l.KeyMap.CursorDown.SetKeys(km.KeysFor(CtxInbox, "move_down")...)
+	l.KeyMap.PrevPage.SetKeys("pgup")
+	l.KeyMap.NextPage.SetKeys("pgdn")
+	l.KeyMap.GoToStart.SetEnabled(false)
+	l.KeyMap.GoToEnd.SetEnabled(false)
+}
+
 // setEmails replaces the list contents, preserving marked state.
 // It threads emails before display — grouped conversations appear together
 // with tree-drawing prefixes (┌─>) on reply rows.
