@@ -20,7 +20,9 @@ type emailLink struct {
 
 // mdLinkRe matches [text](url) in markdown.
 // Uses non-greedy .+? to allow brackets inside link text (e.g. [[text]](url))
-var mdLinkRe = regexp.MustCompile(`\[(.+?)\]\((https?://[^)]+)\)`)
+var mdLinkRe = regexp.MustCompile(`\[((?:!\[[^\]]*\]\([^)]*\)|.)+?)\]\((https?://[^)]+)\)`)
+
+var mdImageRe = regexp.MustCompile(`!\[([^\]]*)\]\([^)]*\)`)
 
 // extractLinks pulls all [text](url) links from markdown, deduplicating by URL.
 func extractLinks(markdown string) []emailLink {
@@ -36,7 +38,7 @@ func extractLinks(markdown string) []emailLink {
 			continue
 		}
 		seen[url] = true
-		text := m[1]
+		text := mdImageRe.ReplaceAllString(m[1], "$1")
 		if len(text) > 40 {
 			text = text[:37] + "..."
 		}
