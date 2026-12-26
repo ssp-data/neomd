@@ -356,9 +356,13 @@ func DefaultKeymap() *Keymap {
 }
 
 // ResolveKeymap merges user overrides onto the defaults. An override
-// replaces an action's key list entirely (it does not append). Validation:
-// unknown context or action name, and any key claimed by two actions in the
-// same context, fail with an error naming the conflict.
+// replaces an action's key list entirely (it does not append). Claiming is
+// two-phase: every overridden action's current keys are freed FIRST, then
+// the new keys are claimed — so a rotation ("j takes h's role, k takes
+// j's, …") works without tripping the conflict detector on intermediate
+// states. Validation afterwards: unknown context or action name, and any
+// key claimed by two actions in the same context, fail with an error
+// naming the conflict.
 func ResolveKeymap(overrides map[Context]map[string][]string) (*Keymap, error) {
 	km := DefaultKeymap()
 	// Deterministic order so error messages are stable.
@@ -368,6 +372,14 @@ func ResolveKeymap(overrides map[Context]map[string][]string) (*Keymap, error) {
 	}
 	sort.Slice(ctxs, func(i, j int) bool { return ctxs[i] < ctxs[j] })
 
+	// Phase 1 — validate and free. Unknown actions and malformed lists are
+	// reported before anything is claimed.
+	type pending struct {
+		ctx  Context
+		name string
+		keys []string
+	}
+	pend := make([]pending, 0, len(overrides))
 	for _, ctx := range ctxs {
 		actions := overrides[ctx]
 		names := make([]string, 0, len(actions))
@@ -394,15 +406,22 @@ func ResolveKeymap(overrides map[Context]map[string][]string) (*Keymap, error) {
 				}
 			}
 			keys = deduped
-			// Free the action's current keys, then claim the new ones.
+			// Free the action's current keys and list (phase 1 of the
+			// two-phase claim); claim() appends to the action's list, so the
+			// old list must go now, not in phase 2.
 			for _, old := range km.byAction[ctx][name] {
 				delete(km.byKey[ctx], old)
 			}
-			km.byAction[ctx][name] = keys
-			for _, key := range keys {
-				if err := km.claim(ctx, key, name); err != nil {
-					return nil, fmt.Errorf("keys.%s: %w", ctx, err)
-				}
+			km.byAction[ctx][name] = nil
+			pend = append(pend, pending{ctx: ctx, name: name, keys: keys})
+		}
+	}
+
+	// Phase 2 — claim all new keys, with conflict detection.
+	for _, p := range pend {
+		for _, key := range p.keys {
+			if err := km.claim(p.ctx, key, p.name); err != nil {
+				return nil, fmt.Errorf("keys.%s: %w", p.ctx, err)
 			}
 		}
 	}

@@ -52,6 +52,41 @@ func TestResolveKeymap_OverrideReplacesKeyList(t *testing.T) {
 	}
 }
 
+
+// The ABNT2 home-row rotation is a KEY SWAP between actions: j takes h's
+// role (go_back), k takes j's (move_down), l takes k's (move_up), ç takes
+// l's (open_email). Sequential claiming would fail on the intermediate
+// state (move_down claiming k while move_up still owns it) — the two-phase
+// resolver must let the swap through.
+func TestResolveKeymap_RotationSwap(t *testing.T) {
+	km, err := ResolveKeymap(map[Context]map[string][]string{
+		CtxInbox: {
+			"go_back":    {"esc", "j"},
+			"move_down":  {"down", "k"},
+			"move_up":    {"up", "l"},
+			"open_email": {"enter", "ç"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("rotation must resolve: %v", err)
+	}
+	for key, want := range map[string]string{
+		"j":  "go_back",
+		"k":  "move_down",
+		"l":  "move_up",
+		"ç":  "open_email",
+		"enter": "open_email",
+	} {
+		if act, ok := km.Match(CtxInbox, key); !ok || act != want {
+			t.Fatalf("rotation: %s → %q (ok=%v), want %q", key, act, ok, want)
+		}
+	}
+	// The freed keys are inert: h (go_back's old alias) unbound.
+	if _, ok := km.Match(CtxInbox, "h"); ok {
+		t.Fatal("h must be freed by the go_back override")
+	}
+}
+
 func TestResolveKeymap_UnknownActionFails(t *testing.T) {
 	_, err := ResolveKeymap(map[Context]map[string][]string{
 		CtxInbox: {"frobnicate": {"j"}},
