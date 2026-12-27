@@ -875,6 +875,11 @@ type Model struct {
 	sortField   string
 	sortReverse bool
 
+	// keys resolves pressed keys to actions per context ([keys.<context>]
+	// overrides over the built-in defaults). Nil-safe paths treat a nil
+	// map like an unbound key, but New() always installs a Keymap.
+	keys *Keymap
+
 	// mailto holds pre-filled compose fields from a mailto: URI.
 	// When set, the TUI opens compose immediately after init.
 	mailto     *MailtoParams
@@ -932,6 +937,15 @@ func New(cfg *config.Config, clients []*imap.Client, sc *screener.Screener, mail
 	if noteNotice != "" {
 		notice = noteNotice
 	}
+	// Keymap: [keys.<context>] overrides over the built-in defaults. A
+	// validation error is non-fatal here (startup notice + pure defaults)
+	// so a typo can never brick the client; the resolved table also feeds
+	// the help overlay.
+	km, keyErr := ResolveKeymap(keyOverrides(cfg))
+	if keyErr != nil {
+		notice = "keys: " + keyErr.Error()
+		km = DefaultKeymap()
+	}
 	m := Model{
 		cfg:         cfg,
 		accounts:    cfg.ActiveAccounts(),
@@ -956,7 +970,8 @@ func New(cfg *config.Config, clients []*imap.Client, sc *screener.Screener, mail
 		notes:          nm,
 		startupNotice:  notice,
 		sortField:      "date",
-		sortReverse:    true, // newest first
+		sortReverse:     true, // newest first
+		keys:            km,
 		mailto:         mp,
 	}
 	setTagAccount(m.activeAccountKey()) // chips/picker registry follows the active account
@@ -2959,10 +2974,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.inbox.Width() == 0 {
 			m.inbox = newInboxList(msg.Width, listH, m.cfg.Folders.Sent, m.cfg.Folders.Drafts)
+			applyListKeymap(&m.inbox, m.keys)
 		} else {
 			m.inbox.SetSize(msg.Width, listH)
 		}
 		m.reader = newReader(msg.Width, msg.Height-3)
+		applyViewportKeymap(&m.reader, m.keys)
 		m.compose.setWidth(msg.Width)
 		return m, nil
 
@@ -4356,11 +4373,16 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.status = ""
 	m.isError = false
 
-	switch key {
-	case "ctrl+c", "q":
+	// Keymap dispatch: the pressed key resolves to an action per context
+	// ([keys.<context>] overrides over the built-in defaults). Keys the
+	// registry does not bind (movement, pagination) fall through to the
+	// bubbles list below, exactly as before.
+	action, _ := m.keymapOr().Match(CtxInbox, key)
+	switch {
+	case action == actQuit:
 		return m, tea.Quit
 
-	case "esc", "h": // h = "back" like in the reader; falls through to the list (page up) when nothing is open
+	case action == actGoBack: // h = "back" like in the reader; falls through to the list (page up) when nothing is open
 		if len(m.markedUIDs) > 0 { // clear all marks (was ctrl+u, now vim page-up)
 			m.markedUIDs = make(map[uint32]bool)
 			return m, m.applyFilter()
@@ -4392,33 +4414,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 
 	// ── Chord prefixes ──────────────────────────────────────────────
-	case "g":
-		m.pendingKey = "g"
-		m.status = "go to:  gi inbox  ga archive  gf feed  gp papertrail  gt trash  gs sent  gk toscreen  go screened-out  gw waiting  gc scheduled  gm someday  gd drafts  gS spam  ge everything  gg top"
-		return m, nil
-
-	case " ": // leader key — wait for digit or shortcut
-		m.pendingKey = " "
-		m.status = "leader:  1-9 folder tab  / IMAP search  c contacts  S scan spy pixels  t tags  n note  w welcome  (esc to cancel)"
-		return m, nil
-
-	case "M":
-		m.pendingKey = "M"
-		m.status = "move to:  Mi inbox  Ma archive  Mf feed  Mp papertrail  Mt trash  Mo screened-out  Mw waiting  Mc scheduled  Mm someday"
-		return m, nil
-
-	case "D":
-		m.pendingKey = "D"
-		m.status = "domain screen:  Di in (@domain → screened_in)  Do out (@domain → screened_out)  (esc to cancel)"
-		return m, nil
-
-	case ",":
-		m.pendingKey = ","
-		m.status = "sort:  ,m date↓  ,M date↑  ,a from A-Z  ,A from Z-A  ,s size↑  ,S size↓  ,n subject A-Z  ,N subject Z-A"
-		return m, nil
-
-	// ── Mark for batch / delete ─────────────────────────────────────
-	case "x":
+	case action == actDelete:
 		targets := m.targetEmails()
 		if len(targets) == 0 {
 			return m, nil
@@ -4427,7 +4423,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.status, m.isError = "Deleting…", false
 		return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, m.cfg.Folders.Trash)), m.spinner.Tick)
 
-	case "X": // permanent delete (marked or cursor) — only in Trash
+	case action == actDeleteForever: // permanent delete (marked or cursor) — only in Trash
 		if m.activeFolder() != m.cfg.Folders.Trash {
 			m.status = "X only works in Trash. Use x to move to Trash first."
 			m.isError = true
@@ -4444,7 +4440,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.deleteAllExecCmd(m.cfg.Folders.Trash, uids))
 
-	case "U": // undo last move/delete
+	case action == actUndo: // undo last move/delete
 		if m.pendingBatches > 0 {
 			// The running move's undo entry is not pushed yet; undoing now
 			// would reverse the PREVIOUS operation.
@@ -4471,7 +4467,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.spinner.Tick, m.undoMovesCmd(keep))
 
 	// ── Screener actions — operate on marked emails or cursor email ──
-	case "I", "O", "F", "P", "$":
+	case action == actScreenApprove, action == actScreenBlock, action == actScreenFeed, action == actScreenPapertrail, action == actScreenSpam:
 		targets := m.targetEmails()
 		if len(targets) == 0 {
 			return m, nil
@@ -4496,7 +4492,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.optimisticRemove(toRemove, screenCmd), m.spinner.Tick)
 
 	// A = archive (pure move, no screener update)
-	case "A":
+	case action == actArchive:
 		targets := m.targetEmails()
 		if len(targets) == 0 {
 			return m, nil
@@ -4506,7 +4502,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, m.cfg.Folders.Archive)), m.spinner.Tick)
 
 	// B = move to Work/Business (pure move, no screener update)
-	case "B":
+	case action == actMoveWork:
 		if m.cfg.Folders.Work == "" {
 			m.status = "Work folder not configured"
 			m.isError = true
@@ -4521,7 +4517,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, m.cfg.Folders.Work)), m.spinner.Tick)
 
 	// ── Auto-screen dry-run (Inbox only) ────────────────────────────
-	case ":":
+	case action == actCommandLine:
 		m.cmdMode = true
 		m.cmdText = ""
 		m.cmdHistI = -1
@@ -4529,7 +4525,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cmdTabBase = ""
 		return m, nil
 
-	case "S":
+	case action == actScreenDryRun:
 		if !m.onPlainInboxTab() {
 			m.status = screenInboxOnlyStatus
 			m.isError = true
@@ -4558,7 +4554,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.status = summary
 		return m, nil
 
-	case "y":
+	case key == "y":
 		if m.pendingUnmerge != "" {
 			title := m.pendingUnmerge
 			m.pendingUnmerge = ""
@@ -4598,7 +4594,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.bulkProgress = m.newBulkOp("Screening", len(moves))
 		return m, tea.Batch(m.spinner.Tick, m.execAutoScreenCmd(moves))
 
-	case "n":
+	case key == "n":
 		if m.pendingUnmerge != "" {
 			m.pendingUnmerge = ""
 			m.status = "Cancelled."
@@ -4644,7 +4640,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.inbox.Select(idx)
 		return m, tea.Batch(listCmd, m.toggleSeenCmd(ops))
 
-	case "N":
+	case action == actNextUnread:
 		// Jump to next unread email
 		current := m.inbox.Index()
 		items := m.inbox.Items()
@@ -4669,25 +4665,25 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	// ── Navigation ──────────────────────────────────────────────────
-	case "tab", "L", "]":
+	case action == actNextFolder:
 		m.activeFolderI = (m.activeFolderI + 1) % len(m.folders)
 		m.offTabFolder = ""
 		m.imapSearchResults = false
 		m.imapSearchText = ""
 		return m, m.loadActiveFolder()
 
-	case "shift+tab", "H", "[":
+	case action == actPrevFolder:
 		m.activeFolderI = (m.activeFolderI - 1 + len(m.folders)) % len(m.folders)
 		m.offTabFolder = ""
 		m.imapSearchResults = false
 		m.imapSearchText = ""
 		return m, m.loadActiveFolder()
 
-	case "G":
+	case action == actGoBottom:
 		m.inbox.Select(len(m.inbox.Items()) - 1)
 		return m, nil
 
-	case "d", "ctrl+d": // ctrl+d: vim half-page habit; reader viewport already accepts it
+	case action == actPageDown: // ctrl+d: vim half-page habit; reader viewport already accepts it
 		next := m.inbox.Index() + m.inboxPageStep()
 		if max := len(m.inbox.Items()) - 1; next > max {
 			next = max
@@ -4697,20 +4693,15 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.loadMoreIfAtBottom()
 
-	case "u", "ctrl+u": // ctrl+u: vim half-page habit, mirrors ctrl+d
+	case action == actPageUp: // ctrl+u: vim half-page habit, mirrors ctrl+d
 		return m.inboxPageUp()
 
-	case "/":
+	case action == actFilter:
 		m.filterActive = true
 		m.filterText = ""
 		return m, m.applyFilter()
 
-	case "z": // fold prefix (vim): za toggles the ToScreen recipient group
-		m.pendingKey = "z"
-		m.status = "fold:  za toggle group  (esc to cancel)"
-		return m, nil
-
-	case "Z":
+	case action == actToggleUnreadOnly:
 		// Toggle unread-only filter
 		m.showUnreadOnly = !m.showUnreadOnly
 		if m.showUnreadOnly {
@@ -4720,7 +4711,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.applyFilter()
 
-	case "ctrl+n": // mark all loaded emails in this folder as read
+	case action == actMarkAllRead: // mark all loaded emails in this folder as read
 		cmd := m.markAllSeenCmd()
 		if cmd == nil {
 			m.status = "All already read."
@@ -4729,7 +4720,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, cmd)
 
-	case "ctrl+a":
+	case action == actSwitchAccount:
 		if len(m.clients) > 1 {
 			// Skip IMAP-disabled accounts (nil clients).
 			for range m.clients {
@@ -4745,7 +4736,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(m.loadActiveFolder(), m.fetchNotesCmd())
 		}
 
-	case "c":
+	case action == actCompose:
 		m.attachments = nil
 		m.state = stateCompose
 		m.status = ""
@@ -4754,13 +4745,13 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.presendFromI = m.defaultFromIndex()
 		return m, nil
 
-	case "R":
+	case action == actReload:
 		m.imapCli().ResetMailboxSelection() // force fresh SELECT to see new messages
 		m.loading = true
 		m.refreshing = false
 		return m, tea.Batch(m.spinner.Tick, m.fetchFolderCmd(m.activeFolder()))
 
-	case "enter", "l":
+	case action == actOpenEmail:
 		if _, ok := m.inbox.SelectedItem().(groupHeaderItem); ok {
 			return m, m.toggleSelectedGroup() // ToScreen group header: fold/unfold like za
 		}
@@ -4775,7 +4766,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchBodyCmd(e))
 
-	case "r":
+	case action == actReply:
 		e := selectedEmail(m.inbox)
 		if e == nil {
 			return m, nil
@@ -4788,7 +4779,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchBodyCmd(e))
 
-	case "ctrl+r":
+	case action == actReplyAll:
 		e := selectedEmail(m.inbox)
 		if e == nil {
 			return m, nil
@@ -4800,7 +4791,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchBodyCmd(e))
 
-	case "ctrl+e":
+	case action == actReact:
 		e := selectedEmail(m.inbox)
 		if e == nil {
 			return m, nil
@@ -4813,7 +4804,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchBodyCmd(e))
 
-	case "f":
+	case action == actForward:
 		e := selectedEmail(m.inbox)
 		if e == nil {
 			return m, nil
@@ -4822,7 +4813,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchBodyCmd(e))
 
-	case "T":
+	case action == actThread:
 		if it, ok := selectedItem(m.inbox); ok && it.merge != nil {
 			m.loading = true
 			return m, tea.Batch(m.spinner.Tick, m.fetchMergeCmd(it.merge.title, m.merges.IDs(it.merge.title), it.merge.members))
@@ -4834,7 +4825,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchConversationCmd(e))
 
-	case "ctrl+v":
+	case action == actSenderView:
 		e := selectedEmail(m.inbox)
 		if e == nil {
 			return m, nil
@@ -4842,7 +4833,7 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loading = true
 		return m, tea.Batch(m.spinner.Tick, m.fetchSenderCmd(e))
 
-	case "m": // mark/unmark current email for batch, advance cursor
+	case action == actMark: // mark/unmark current email for batch, advance cursor
 		it, ok := selectedItem(m.inbox)
 		if !ok {
 			break
@@ -4870,6 +4861,15 @@ func (m Model) updateInbox(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.applyFilter()
 
+	}
+
+	// Chord prefixes (g / space / M / D / , / z) — wait for the second key.
+	// Checked after the action dispatch (prefix keys resolve to no action)
+	// and before the list's own key handling, matching the old case order.
+	if menu := m.keymapOr().ChordMenu(key); menu != "" {
+		m.pendingKey = key
+		m.status = menu
+		return m, nil
 	}
 
 	// Forward remaining keys (j/k navigation, filter /) to list
@@ -5140,14 +5140,13 @@ func (m Model) groupedView() bool {
 }
 
 // handleChord dispatches two-key sequences (g<x>, M<x>, space<x>).
+// handleChord dispatches two-key sequences (g<x>, M<x>, space<x>, D<x>,
+// ,<x>, z<x>). The composed prefix+key resolves through the Keymap (the
+// registry binds the combined forms: "gi", "Ma", ",m", "Di", "za", …);
+// the space leader keeps its literal dispatch — its openers are not
+// keymap actions yet.
 func (m Model) handleChord(prefix, key string) (tea.Model, tea.Cmd) {
-	switch prefix {
-	case "z":
-		if key == "a" {
-			return m, m.toggleSelectedGroup()
-		}
-		return m, nil
-	case " ": // leader key — digit jumps to folder tab (1-based)
+	if prefix == " " {
 		if key == "/" {
 			m.imapSearchActive = true
 			m.imapSearchText = ""
@@ -5194,135 +5193,150 @@ func (m Model) handleChord(prefix, key string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case "g":
-		if key == "g" { // gg = top of list
-			m.inbox.Select(0)
-			return m, nil
-		}
-		if key == "S" { // gS — go to Spam (virtual folder unless it is a tab)
-			return m.openVirtualFolder("Spam")
-		}
-		if key == "d" { // gd — go to Drafts (virtual folder unless it is a tab)
-			return m.openVirtualFolder("Drafts")
-		}
-		if key == "e" { // ge — Everything: latest emails across all folders
-			m.loading = true
-			return m, tea.Batch(m.spinner.Tick, m.fetchEverythingCmd())
-		}
-		folderMap := map[string]string{
-			"i": "Inbox",
-			"f": "Feed",
-			"p": "PaperTrail",
-			"t": "Trash",
-			"s": "Sent",
-			"k": "ToScreen",
-			"a": "Archive",
-			"w": "Waiting",
-			"b": "Work",
-			"c": "Scheduled",
-			"m": "Someday",
-			"o": "ScreenedOut",
-		}
-		if name, ok := folderMap[key]; ok {
-			for i, f := range m.folders {
-				if f == name {
-					if i == m.activeFolderI && m.offTabFolder == "" {
-						return m, nil
-					}
-					m.activeFolderI = i
-					m.leaveSyntheticView()
-					return m, m.loadActiveFolder()
-				}
-			}
-		}
-		m.status = fmt.Sprintf("unknown: g%s", key)
+	}
 
-	case "M":
+	action, ok := m.keymapOr().Match(CtxInbox, prefix+key)
+	if !ok {
+		m.status = fmt.Sprintf("unknown: %s%s", prefix, key)
+		return m, nil
+	}
+
+	switch action {
+	case actGoTop:
+		m.inbox.Select(0)
+		return m, nil
+	case actGotoSpam:
+		return m.openVirtualFolder("Spam")
+	case actGotoDrafts:
+		return m.openVirtualFolder("Drafts")
+	case actGotoEverything:
+		m.loading = true
+		return m, tea.Batch(m.spinner.Tick, m.fetchEverythingCmd())
+	case actCollapseGroup:
+		return m, m.toggleSelectedGroup()
+	case actScreenApproveDomain, actScreenBlockDomain:
+	if key != "i" && key != "o" {
+		m.status = fmt.Sprintf("unknown: D%s  (use Di or Do)", key)
+		return m, nil
+	}
+	e := selectedEmail(m.inbox)
+	if e == nil {
+		m.status = "No email selected for domain action."
+		m.isError = true
+		return m, nil
+	}
+	entry := domainEntry(e.From)
+	if entry == "" {
+		m.status = "Selected email has no parseable domain."
+		m.isError = true
+		return m, nil
+	}
+	action := strings.ToUpper(key)
+	m.pendingDomainOp = &pendingDomainAction{entry: entry, action: action}
+	verb := "IN"
+	if action == "O" {
+		verb = "OUT"
+	}
+	m.status = fmt.Sprintf("Screen %s domain %s? (y/n) — affects every future sender at this domain", verb, entry)
+	return m, nil
+	case actSortDateNewest, actSortDateOldest, actSortFromAsc, actSortFromDesc,
+		actSortSizeAsc, actSortSizeDesc, actSortSubjectAsc, actSortSubjectDesc:
+	specs := map[string]struct {
+		field string
+		rev   bool
+	}{
+		actSortDateNewest:  {"date", true},
+		actSortDateOldest:  {"date", false},
+		actSortFromAsc:     {"from", false},
+		actSortFromDesc:    {"from", true},
+		actSortSizeAsc:     {"size", false},
+		actSortSizeDesc:    {"size", true},
+		actSortSubjectAsc:  {"subject", false},
+		actSortSubjectDesc: {"subject", true},
+	}
+	sp, ok := specs[action]
+	if !ok {
+		m.status = fmt.Sprintf("unknown: ,%s", key)
+		return m, nil
+	}
+	m.sortField, m.sortReverse = sp.field, sp.rev
+	labels := map[string]string{
+		actSortDateNewest:  "date ↓ (newest first)",
+		actSortDateOldest:  "date ↑ (oldest first)",
+		actSortFromAsc:     "from A→Z",
+		actSortFromDesc:    "from Z→A",
+		actSortSizeAsc:     "size ↑ (smallest first)",
+		actSortSizeDesc:    "size ↓ (largest first)",
+		actSortSubjectAsc:  "subject A→Z",
+		actSortSubjectDesc: "subject Z→A",
+	}
+	m.status = "Sort: " + labels[action]
+	return m, m.sortEmails()
+	case actGotoInbox, actGotoFeed, actGotoPapertrail, actGotoTrash, actGotoSent,
+		actGotoToscreen, actGotoArchive, actGotoWaiting, actGotoWork,
+		actGotoScheduled, actGotoSomeday, actGotoScreenedout:
+	folderByAction := map[string]string{
+		actGotoInbox:       "Inbox",
+		actGotoFeed:        "Feed",
+		actGotoPapertrail:  "PaperTrail",
+		actGotoTrash:       "Trash",
+		actGotoSent:        "Sent",
+		actGotoToscreen:    "ToScreen",
+		actGotoArchive:     "Archive",
+		actGotoWaiting:     "Waiting",
+		actGotoWork:        "Work",
+		actGotoScheduled:   "Scheduled",
+		actGotoSomeday:     "Someday",
+		actGotoScreenedout: "ScreenedOut",
+	}
+	name, ok := folderByAction[action]
+	if !ok {
+		m.status = fmt.Sprintf("unknown: g%s", key)
+		return m, nil
+	}
+	for i, f := range m.folders {
+		if f == name {
+			if i == m.activeFolderI && m.offTabFolder == "" {
+				return m, nil
+			}
+			m.activeFolderI = i
+			m.leaveSyntheticView()
+			return m, m.loadActiveFolder()
+		}
+	}
+	m.status = fmt.Sprintf("unknown: g%s", key)
+	return m, nil
+	case actMoveInbox, actMoveArchive, actMoveFeed, actMovePapertrail,
+		actMoveTrash, actMoveSent, actMoveScreenedout, actMoveWaiting,
+		actMoveScheduled, actMoveSomeday, actMoveToscreen, actMoveWorkMove:
 		targets := m.targetEmails()
 		if len(targets) == 0 {
 			return m, nil
 		}
-		dstMap := map[string]string{
-			"i": m.cfg.Folders.Inbox,
-			"a": m.cfg.Folders.Archive,
-			"f": m.cfg.Folders.Feed,
-			"p": m.cfg.Folders.PaperTrail,
-			"t": m.cfg.Folders.Trash,
-			"s": m.cfg.Folders.Sent,
-			"o": m.cfg.Folders.ScreenedOut,
-			"w": m.cfg.Folders.Waiting,
-			"c": m.cfg.Folders.Scheduled,
-			"m": m.cfg.Folders.Someday,
-			"k": m.cfg.Folders.ToScreen,
-		}
-		// Only add Work folder if configured
-		if m.cfg.Folders.Work != "" {
-			dstMap["b"] = m.cfg.Folders.Work
-		}
-		if dst, ok := dstMap[key]; ok {
-			m.bulkProgress = m.newBulkOp("Moving", len(targets))
-			m.status, m.isError = "Moving…", false
-			return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, dst)), m.spinner.Tick)
-		}
+	dstByAction := map[string]string{
+		actMoveInbox:       m.cfg.Folders.Inbox,
+		actMoveArchive:     m.cfg.Folders.Archive,
+		actMoveFeed:        m.cfg.Folders.Feed,
+		actMovePapertrail:  m.cfg.Folders.PaperTrail,
+		actMoveTrash:       m.cfg.Folders.Trash,
+		actMoveSent:        m.cfg.Folders.Sent,
+		actMoveScreenedout: m.cfg.Folders.ScreenedOut,
+		actMoveWaiting:     m.cfg.Folders.Waiting,
+		actMoveScheduled:   m.cfg.Folders.Scheduled,
+		actMoveSomeday:     m.cfg.Folders.Someday,
+		actMoveToscreen:    m.cfg.Folders.ToScreen,
+	}
+	if m.cfg.Folders.Work != "" {
+		dstByAction[actMoveWorkMove] = m.cfg.Folders.Work
+	}
+	dst, ok := dstByAction[action]
+	if !ok {
 		m.status = fmt.Sprintf("unknown: M%s", key)
-
-	case "D":
-		if key != "i" && key != "o" {
-			m.status = fmt.Sprintf("unknown: D%s  (use Di or Do)", key)
-			return m, nil
-		}
-		e := selectedEmail(m.inbox)
-		if e == nil {
-			m.status = "No email selected for domain action."
-			m.isError = true
-			return m, nil
-		}
-		entry := domainEntry(e.From)
-		if entry == "" {
-			m.status = "Selected email has no parseable domain."
-			m.isError = true
-			return m, nil
-		}
-		action := strings.ToUpper(key)
-		m.pendingDomainOp = &pendingDomainAction{entry: entry, action: action}
-		verb := "IN"
-		if action == "O" {
-			verb = "OUT"
-		}
-		m.status = fmt.Sprintf("Screen %s domain %s? (y/n) — affects every future sender at this domain", verb, entry)
 		return m, nil
-
-	case ",":
-		type sortSpec struct {
-			field string
-			rev   bool
-		}
-		specs := map[string]sortSpec{
-			"m": {"date", true},
-			"M": {"date", false},
-			"a": {"from", false},
-			"A": {"from", true},
-			"s": {"size", false},
-			"S": {"size", true},
-			"n": {"subject", false},
-			"N": {"subject", true},
-		}
-		if sp, ok := specs[key]; ok {
-			m.sortField, m.sortReverse = sp.field, sp.rev
-			label := map[string]string{
-				"m": "date ↓ (newest first)",
-				"M": "date ↑ (oldest first)",
-				"a": "from A→Z",
-				"A": "from Z→A",
-				"s": "size ↑ (smallest first)",
-				"S": "size ↓ (largest first)",
-				"n": "subject A→Z",
-				"N": "subject Z→A",
-			}[key]
-			m.status = "Sort: " + label
-			return m, m.sortEmails()
-		}
-		m.status = fmt.Sprintf("unknown: ,%s", key)
+	}
+	m.bulkProgress = m.newBulkOp("Moving", len(targets))
+	m.status, m.isError = "Moving…", false
+	return m, tea.Batch(m.optimisticRemove(targets, m.batchMoveCmd(targets, dst)), m.spinner.Tick)
 	}
 	return m, nil
 }
@@ -5519,8 +5533,12 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	}
 
-	switch key {
-	case "q", "esc", "h":
+	// Keymap dispatch (reader context): same resolution rules as the
+	// inbox — unbound keys (viewport scrolls) fall through to the
+	// bubbles viewport below.
+	action, _ := m.keymapOr().Match(CtxReader, key)
+	switch {
+	case action == actGoBack:
 		m.state = stateInbox
 		m.readerPending = ""
 		// Clear mark-as-read timer state when exiting reader
@@ -5531,38 +5549,38 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, m.applyFilter()
 		}
 		return m, nil
-	case "e":
+	case action == actOpenEditor:
 		return m.openInNeovim()
-	case "E":
+	case action == actContinueDraft:
 		return m.continueDraft()
-	case "o":
+	case action == actOpenW3m:
 		return m.openInW3m()
-	case "O":
+	case action == actOpenBrowser:
 		return m.openInBrowser()
-	case "ctrl+o":
+	case action == actOpenWebVersion:
 		return m.openWebVersion()
-	case "r":
+	case action == actReply:
 		if m.openEmail != nil {
 			return m.launchReplyCmd()
 		}
-	case "R":
+	case action == actReload:
 		m.imapCli().ResetMailboxSelection() // force fresh SELECT to see new messages
 		m.loading = true
 		m.refreshing = false
 		return m, tea.Batch(m.spinner.Tick, m.fetchFolderCmd(m.activeFolder()))
-	case "ctrl+r":
+	case action == actReplyAll:
 		if m.openEmail != nil {
 			return m.launchReplyAllCmd()
 		}
-	case "ctrl+e":
+	case action == actReact:
 		if m.openEmail != nil {
 			return m.enterReactionMode(m.openEmail)
 		}
-	case "f":
+	case action == actForward:
 		if m.openEmail != nil {
 			return m.launchForwardCmd()
 		}
-	case "T":
+	case action == actThread:
 		if m.openEmail != nil {
 			m.loading = true
 			m.state = stateInbox
@@ -5571,7 +5589,7 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.markAsReadFolder = ""
 			return m, tea.Batch(m.spinner.Tick, m.fetchConversationCmd(m.openEmail))
 		}
-	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+	case action == actAttachmentOpen:
 		idx := int(msg.String()[0] - '1') // 0-based
 		if idx < len(m.openAttachments) {
 			if a := m.openAttachments[idx]; attachmentOnServer(a) {
@@ -5581,7 +5599,7 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.downloadOpenAttachmentCmd(m.openAttachments[idx])
 		}
-	case " ":
+	case key == " ":
 		m.readerPending = " "
 		var hints []string
 		if len(m.openLinks) > 10 {
@@ -5592,13 +5610,13 @@ func (m Model) updateReader(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		hints = append(hints, "h headers", "u unsubscribe", "d download .eml", "n note", "b add sender to notify.txt", "B add @domain to notify.txt")
 		m.status = "space: " + strings.Join(hints, "  ·  ")
 		return m, nil
-	case "g":
+	case key == "g":
 		m.readerPending = "g"
 		return m, nil
-	case "G":
+	case key == "G":
 		m.reader.GotoBottom()
 		return m, nil
-	case "D":
+	case key == "D":
 		m.readerPending = "D"
 		m.status = "domain screen:  Di in (@domain → screened_in)  Do out (@domain → screened_out)  (esc to cancel)"
 		return m, nil
@@ -6562,8 +6580,12 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		_, sigBody := markHTMLSignaturePosition(ps.body)
 		return m, tea.Batch(m.spinner.Tick, m.sendEmailCmd(smtpAcct, from, ps.to, ps.cc, ps.bcc, ps.subject, sigBody, attachments, includeHTMLSig, replyUID, replyFolder, ps.replyToAccount, ps.inReplyTo, ps.references))
 	}
-	switch msg.String() {
-	case "ctrl+f":
+
+	// Keymap dispatch (pre-send context): the send key itself is checked
+	// above (configurable via [ui].send_key).
+	action, _ := m.keymapOr().Match(CtxPresend, msg.String())
+	switch {
+	case action == actCycleFrom:
 		froms := m.presendFroms()
 		if ps.invalidFrom != "" {
 			// Clear unrecognized From back to a valid configured identity.
@@ -6586,14 +6608,14 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		m.presendFromI = (m.presendFromI + 1) % len(froms)
 		return m, nil
-	case "a":
+	case action == actAttach:
 		return m.launchAttachPickerCmd()
-	case "D":
+	case action == actRemoveAttachment:
 		if len(m.attachments) > 0 {
 			m.attachments = m.attachments[:len(m.attachments)-1]
 		}
 		return m, nil
-	case "e":
+	case action == actEditBody:
 		// Re-open the editor with the current body for further edits
 		// (preserving any invalid From or malformed header lines to fix).
 		m.state = stateCompose
@@ -6606,10 +6628,10 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.compose.extraVisible = true
 		}
 		return m.launchEditorContentCmd(m.presendPrelude(ps)+ps.body, ps.to, ps.cc, ps.bcc, ps.subject)
-	case "s":
+	case action == actSpellCheck:
 		// Open in nvim with spell checking, cursor on first error.
 		return m.launchSpellCheckCmd(ps)
-	case "i":
+	case action == actAiHandoff:
 		// AI handoff: prompt for a one-line instruction, then spawn
 		// [ai].command. Empty input → interactive mode (no {prompt}
 		// substitution); a typed instruction (e.g. "fix grammar") gets
@@ -6626,7 +6648,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.aiPromptInput = ti
 		m.aiPromptActive = true
 		return m, nil
-	case "d":
+	case action == actSaveDraft:
 		// Save to Drafts without sending. Block if malformed `# [neomd:...`
 		// header lines exist so their text cannot be silently dropped on save.
 		if len(ps.invalidHeaders) > 0 {
@@ -6635,7 +6657,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m, m.saveDraftCmd(m.presendIMAPClient(), m.presendFrom(), ps.to, ps.cc, ps.bcc, ps.subject, ps.body, m.attachments)
-	case "l":
+	case action == actSendLater:
 		// Send later: prompt for a delivery time. The message is queued in
 		// the Scheduled folder and delivered by the headless daemon.
 		if v := m.validatePendingSend(ps); v.HasErrors() {
@@ -6655,7 +6677,7 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.sendLaterInput = ti
 		m.sendLaterActive = true
 		return m, nil
-	case "ctrl+b":
+	case action == actToggleCcBcc:
 		// Toggle CC/BCC fields — show input prompts to add/edit them.
 		m.compose.extraVisible = !m.compose.extraVisible
 		if m.compose.extraVisible {
@@ -6671,12 +6693,12 @@ func (m Model) updatePresend(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.state = stateCompose
 		}
 		return m, nil
-	case "x":
+	case action == actDiscard:
 		m.beginDiscardConfirm()
 		return m, nil
-	case "p":
+	case action == actPreview:
 		return m.previewInBrowser()
-	case "esc":
+	case action == actDiscard:
 		m.beginDiscardConfirm()
 		return m, nil
 	}
