@@ -120,6 +120,7 @@ After setting up DNS records, verify deliverability:
 2. **mxtoolbox.com/deliverability** - Check SPF, DKIM, DMARC
 3. **Google Admin Toolbox** - Test Gmail delivery
 4. **Send test emails** - Check raw headers for authentication results
+5. **[QuorumProof DMARC Checker](https://quorumproof.com/tools/dmarc-checker/)** - Look up your published DMARC record, or paste a draft, to read its policy and DKIM/SPF alignment
 
 **Looking for in raw email:**
 ```
